@@ -481,3 +481,13 @@ test "sort_by_name_backwards" {
         assert names(desc) == ["10.jpg", "2.jpg", "1.jpg"]
     }
 }
+
+test "is_text_name_reads_preview_extensions" {
+    assert is_text_name("notes.md")
+    assert is_text_name("Notes.MD")
+    assert is_text_name("page.HTML")
+    assert is_text_name("data.json")
+    assert !is_text_name("photo.jpg")
+    assert !is_text_name("clip.mp4")
+    assert !is_text_name("Makefile")
+}

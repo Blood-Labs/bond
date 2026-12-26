@@ -36,6 +36,17 @@ Status: done (2026-12-26). Two defects seen on `/tmp/web-handoff-blood-ranking-V
 - `scripts/host/drag.sh`: a second scenario presses inside the app window, moves onto the target
   with the button held, releases, and expects the same URI list.
 
+## Text and HTML previews
+
+- `native/shim.c` `bond_text_rgba` renders a text file's first lines into a 512x512 RGBA picture
+  with FreeType (`DejaVuSansMono.ttf`), refusing binary-looking bytes. `html` 1 drops markup
+  between `<` and `>`.
+- `native/build.blood` `build_text` feeds that picture through the same chain and BC7 writer; the
+  copy header stamps the source's own date and size, and no sharp copy is made.
+- `core/fsmodel.blood` `is_text_name` gates the extensions; `app.blood` builds `Kind.Other` entries
+  with a text extension, and `app/loader.blood` routes them to `build_text`.
+- `scripts/cc` adds `/usr/include/freetype2`; `native/package.blood` links `freetype`.
+
 ## Verification
 
 - `PASS native/shim.blood 11 tests`, `PASS native/build.blood 15 tests`, `PASS app/grid.blood 15 tests`

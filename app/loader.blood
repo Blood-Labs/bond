@@ -610,7 +610,9 @@ pub fn Store.build(s: Store, src: str, kind: bondcore.Kind) -> bool needs { std.
         .Image => build_pair(src, m_file, l_file),
         .Video => build_video(src, m_file, l_file),
         .Folder => false,
-        .Other => false,
+        // A text or HTML file gets a rendered preview through the same copy chain; a binary or
+        // unreadable one writes nothing and keeps its type label.
+        .Other => bondnative.build_text(src, m_file),
     }
 }
 

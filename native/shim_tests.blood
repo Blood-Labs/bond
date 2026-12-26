@@ -346,3 +346,28 @@ test "heif_rgba_is_a_full_picture" {
         assert lit_bytes(buf.view_of()) > 0u64
     }
 }
+
+test "text_rgba_draws_a_preview" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, bondnative.BondSys } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("shim-text")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let file: str = std.path.join(root, "preview.md")
+        std.sys.Fs.write(file.clone(), std.bytes.of_str("# Title\n\nA preview paragraph.\n"))?
+        let bytes: Vec<u8> = std.sys.Fs.read(file)?
+        let buf: Vec<u8> = Vec.filled(512u64 * 512u64 * 4u64, 0u8)
+        assert text_rgba(bytes.view_of(), false, mut buf, 512u32, 512u32)
+        assert lit_bytes(buf.view_of()) > 0u64
+    }
+}
+
+test "text_rgba_refuses_binary" {
+    provide { bondnative.BondSys } {
+        let bytes: Vec<u8> = Vec.with_capacity(8u64)
+        bytes.push(65u8)
+        bytes.push(0u8)
+        bytes.push(66u8)
+        let buf: Vec<u8> = Vec.filled(512u64 * 512u64 * 4u64, 0u8)
+        assert !text_rgba(bytes.view_of(), false, mut buf, 512u32, 512u32)
+    }
+}

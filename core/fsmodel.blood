@@ -165,6 +165,23 @@ priv fn is_video_ext(ext: str) -> bool {
     }
 }
 
+/// True when a name's extension is one the text preview reads. The extension is matched
+/// lowercased, so `Notes.MD` and `page.HTML` count.
+pub fn is_text_name(name: str) -> bool {
+    let dot: u64 = std.text.rfind(name, ".") ?? return false
+    if dot + 1 >= name.len {
+        return false
+    }
+    let ext: str = std.text.ascii_lower_str(name[dot + 1..].clone())
+    match ext {
+        "md" | "markdown" | "txt" | "text" | "rst" | "html" | "htm" | "json" | "toml"
+        | "yaml" | "yml" | "ini" | "conf" | "log" | "csv" | "tsv" | "css" | "js" | "ts"
+        | "sh" | "rs" | "c" | "h" | "py" | "go" | "java" | "xml" | "svg" | "lock"
+        | "gitignore" => true,
+        _ => false,
+    }
+}
+
 /// The date in a filename as seconds since the epoch, UTC. `None` if absent or impossible.
 ///
 /// Accepts `20YYMMDD`, then optionally `HHMMSS`, with an optional one of `-`, `_`, space

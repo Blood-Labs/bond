@@ -195,6 +195,39 @@ pub fn build_copies(src: str, m_file: str, l_file: Option<str>) needs { std.sys.
     }
 }
 
+/// Renders a text file's first lines into its medium copies, from the same decoded-RGBA path the
+/// photos use. `m_file`'s header keeps the source's own date and size, so an edited text file
+/// rebuilds. A binary-looking or unreadable file, or one whose extension is not text, writes
+/// nothing. Returns whether a readable `.bm` exists afterwards.
+pub fn build_text(src: str, m_file: str) -> bool needs { std.sys.Fs, BondSys } {
+    let name: str = std.path.file_name(src.clone()) ?? ""
+    let html: bool = std.text.ends_with(name.clone(), ".html") || std.text.ends_with(name.clone(), ".htm")
+        || std.text.ends_with(name.clone(), ".HTML") || std.text.ends_with(name.clone(), ".HTM")
+    if !bondcore.is_text_name(name.clone()) {
+        return false
+    }
+    let bytes: Vec<u8> = try { std.sys.Fs.read(src)? } catch {
+        std.sys.IoError { .. } => return false,
+    }
+    let st: std.sys.Stat = try { std.sys.Fs.stat(src)? } catch {
+        std.sys.IoError { .. } => return false,
+    }
+    let side: u32 = 512u32
+    let rgba: Vec<u8> = Vec.filled(side.to_u64() * side.to_u64() * PIXEL_BYTES, 0u8)
+    if !text_rgba(bytes.view_of(), html, mut rgba, side, side) {
+        return false
+    }
+    let levels: Vec<bondcore.Level> = chain_of(side, side, MEDIUM_EDGE, 1u32)
+    let blocks: Vec<Vec<u8>> = match encode_chain(rgba.view_of(), side, side, levels.view_of()) {
+        .Some(v) => v,
+        .None => return false,
+    }
+    if !write_copy(m_file.clone(), st.modified.ns, st.len, levels.view_of(), blocks.view_of()) {
+        return false
+    }
+    copy_readable(m_file)
+}
+
 /// Whether `path` already starts with a copy header this project can read.
 ///
 /// The head is read through a descriptor at offset 0 rather than `read_regular_bounded`,

@@ -19,4 +19,5 @@ done
 set -- -L"$l" -Wno-unused-command-line-argument "$@"
 w="${WGPU_NATIVE:-$HOME/.local/share/wgpu-native}"
 [ -d "$w/include" ] || exec "$cc" "$@"
-exec "$cc" -DUI_LINUX_HAS_WGPU=1 -I"$w/include" -L"$w/lib" -Wl,-rpath,"$w/lib" "$@"
+# Freetype ships no bondnative package dir, so its system header path rides here.
+exec "$cc" -DUI_LINUX_HAS_WGPU=1 -I"$w/include" -I/usr/include/freetype2 -L"$w/lib" -Wl,-rpath,"$w/lib" "$@"

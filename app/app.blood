@@ -670,7 +670,11 @@ fn frame_work(mut s: bondcore.State, mut pool: Pool, store: Store, mut copies: C
             continue
         }
         let entry: bondcore.Entry = s.entries[need.index]
-        if !(entry.kind is bondcore.Kind.Image | bondcore.Kind.Video) {
+        // A text or HTML file is built too: its preview comes from the same copy chain. Other
+        // kinds keep their label.
+        let previewable: bool = entry.kind is bondcore.Kind.Image | bondcore.Kind.Video
+            || (entry.kind is bondcore.Kind.Other && bondcore.is_text_name(entry.name.clone()))
+        if !previewable {
             continue
         }
         let state: u8 = copies_state(mut copies, store, keys[need.index].clone(), need.class, mut budget)

@@ -460,3 +460,42 @@ test "the_medium_top_is_not_a_halving_step_of_the_decode" {
     }
     assert !reached
 }
+
+test "builds_a_text_preview" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, bondnative.BondSys } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("text")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let src: str = std.path.join(root, "notes.md")
+        std.sys.Fs.write(src.clone(), std.bytes.of_str("# Notes\n\nA paragraph of preview text.\n"))?
+        let (m_file, l_file): (str, str) = copy_paths(root)
+        let st: std.sys.Stat = std.sys.Fs.stat(src)?
+        assert build_text(src, m_file.clone())
+        let m: bondcore.CopyHeader = header_of(m_file) ?? no_header()
+        assert m.width == 512u32 && m.height == 512u32
+        assert m.first_edge == 1u32 && m.last_edge == 512u32
+        assert m.size == st.len
+        assert m.date == st.modified.ns
+        // A square text preview ends at the medium edge, so it needs no sharp copy.
+        assert header_of(l_file).is_none()
+    }
+}
+
+test "a_binary_text_extension_writes_nothing" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, bondnative.BondSys } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("text-binary")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let src: str = std.path.join(root, "blob.txt")
+        let body: Vec<u8> = Vec.with_capacity(8u64)
+        body.push(97u8)
+        body.push(98u8)
+        body.push(99u8)
+        body.push(0u8)
+        body.push(100u8)
+        std.sys.Fs.write(src.clone(), body)?
+        let (m_file, _l_file): (str, str) = copy_paths(root)
+        assert !build_text(src, m_file.clone())
+        assert header_of(m_file).is_none()
+    }
+}

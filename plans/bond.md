@@ -459,7 +459,9 @@ No command in this plan has run yet in `bond`, because the folder is empty. The 
       clicks and drags because `View.on_drag` cannot coexist with `View.on_input` on one node.
       `patches/ui/dragout.patch` follows the pointer, uses `xcb_translate_coordinates` past the
       implicit grab, and sends `version << 24` in `XdndEnter`. `PASS host drag`; real Chrome
-      received two dragged files. Details: `plans/png-and-drag.md`,
+      received two dragged files. Text and HTML files now get a FreeType-rendered text preview
+      through the same BC7 chain (`core/fsmodel.blood` `is_text_name`, `native/build.blood`
+      `build_text`). Details: `plans/png-and-drag.md`,
       `docs/postmortem/2026-12-26-png-16bit-and-xdnd-version.md`.
 - [ ] 7 `install`
 - [ ] Verification 1-8, evidence recorded here

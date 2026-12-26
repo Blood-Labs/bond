@@ -8,6 +8,8 @@
 #include <stdatomic.h>
 #include <string.h>
 #include <png.h>
+#include <ft2build.h>
+#include FT_FREETYPE_H
 
 #include "bc7enc16.h"
 
@@ -294,6 +296,133 @@ int32_t bond_heif_rgba(const uint8_t *src, size_t n, uint32_t stored_thumb, uint
     }
     heif_image_release(img);
     bond_heif_close(ctx, main_handle, chosen);
+    return 0;
+}
+
+/* A text preview: the first lines of `src`, rendered with FreeType into a square RGBA picture.
+ * `html` 1 drops the markup between `<` and `>`, so an HTML page's words show instead of tags.
+ * Binary-looking bytes are refused: a NUL, or a run of control characters, means no preview. */
+static const char *const bond_text_fonts[] = {
+    "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+};
+
+static bool bond_text_printable(const uint8_t *src, size_t n) {
+    size_t seen = n < 8192u ? n : 8192u;
+    size_t control = 0u;
+    for (size_t i = 0u; i < seen; i++) {
+        uint8_t c = src[i];
+        if (c == 0u) return false;
+        if (c == '\t' || c == '\n' || c == '\r') continue;
+        if (c < 32u) control++;
+    }
+    return seen > 0u && control * 20u <= seen;
+}
+
+/* Blends one 8-bit coverage bitmap glyph into the RGBA picture at `pen_x`/baseline `base_y`. */
+static void bond_text_glyph(uint8_t *out, uint32_t w, uint32_t h, const FT_Bitmap *bm,
+                            int32_t left, int32_t top, int32_t pen_x, int32_t base_y) {
+    for (uint32_t row = 0u; row < bm->rows; row++) {
+        int32_t y = base_y - top + (int32_t)row;
+        if (y < 0 || (uint32_t)y >= h) continue;
+        const uint8_t *line = bm->buffer + row * bm->pitch;
+        for (uint32_t col = 0u; col < bm->width; col++) {
+            int32_t x = pen_x + left + (int32_t)col;
+            if (x < 0 || (uint32_t)x >= w) continue;
+            uint32_t cover = line[col];
+            uint32_t at = ((uint32_t)y * w + (uint32_t)x) * 4u;
+            /* The ink is light grey; the background is already dark, so coverage is a blend. */
+            for (uint32_t c = 0u; c < 3u; c++) {
+                uint32_t bg = out[at + c];
+                out[at + c] = (uint8_t)((230u * cover + bg * (255u - cover)) / 255u);
+            }
+            out[at + 3u] = 255u;
+        }
+    }
+}
+
+int32_t bond_text_rgba(const uint8_t *src, size_t n, uint32_t html, uint8_t *out,
+                       size_t cap, uint32_t w, uint32_t h) {
+    if (!src || !out || n == 0u || w == 0u || h == 0u) return 2;
+    if (!bond_text_printable(src, n)) return 6;
+    if ((uint64_t)w * (uint64_t)h * 4u > (uint64_t)cap) return 3;
+    FT_Library lib = NULL;
+    FT_Face face = NULL;
+    if (FT_Init_FreeType(&lib) != 0) return 4;
+    for (size_t i = 0u; i < sizeof(bond_text_fonts) / sizeof(bond_text_fonts[0]); i++) {
+        if (FT_New_Face(lib, bond_text_fonts[i], 0, &face) == 0) break;
+    }
+    if (!face) {
+        FT_Done_FreeType(lib);
+        return 5;
+    }
+    uint32_t px = w >= 512u ? 18u : 12u;
+    if (FT_Set_Pixel_Sizes(face, 0u, px) != 0) {
+        FT_Done_Face(face);
+        FT_Done_FreeType(lib);
+        return 5;
+    }
+    for (size_t i = 0u; i < (size_t)w * h * 4u; i += 4u) {
+        out[i] = 26u;
+        out[i + 1u] = 26u;
+        out[i + 2u] = 26u;
+        out[i + 3u] = 255u;
+    }
+    int32_t advance = (int32_t)(face->size->metrics.max_advance >> 6);
+    int32_t ascent = (int32_t)(face->size->metrics.ascender >> 6);
+    int32_t line_h = (int32_t)((face->size->metrics.height >> 6) + 2);
+    uint32_t margin = 16u;
+    uint32_t cols = advance > 0 ? ((w - 2u * margin) / (uint32_t)advance) : 1u;
+    uint32_t lines = line_h > 0 ? ((h - 2u * margin) / (uint32_t)line_h) : 1u;
+    uint32_t col = 0u, line = 0u;
+    bool in_tag = false;
+    bool pending_space = false;
+    size_t i = 0u;
+    while (i < n && line < lines) {
+        uint8_t c = src[i++];
+        if (html == 1u) {
+            if (c == '<') { in_tag = true; continue; }
+            if (c == '>') { in_tag = false; continue; }
+            if (in_tag) continue;
+        }
+        if (c == '\r') continue;
+        if (c == '\n') {
+            col = 0u;
+            line++;
+            pending_space = false;
+            continue;
+        }
+        if (c == '\t') {
+            for (uint32_t k = 0u; k < 4u && col < cols; k++) col++;
+            continue;
+        }
+        if (c == ' ' || c == 0x20u) {
+            if (pending_space) continue;
+            pending_space = true;
+        } else {
+            pending_space = false;
+        }
+        /* One cell per glyph, monospace: the face's advance fills each column. */
+        uint32_t draw = c;
+        if (c >= 128u) {
+            if (c < 0xC0u) continue; /* a UTF-8 continuation byte */
+            draw = '?';
+        }
+        if (col >= cols) {
+            col = 0u;
+            line++;
+            if (line >= lines) break;
+        }
+        int32_t pen_x = (int32_t)(margin + col * (uint32_t)advance);
+        int32_t base_y = (int32_t)(margin + line * (uint32_t)line_h + (uint32_t)ascent);
+        if (FT_Load_Char(face, draw, FT_LOAD_RENDER) == 0) {
+            bond_text_glyph(out, w, h, &face->glyph->bitmap, face->glyph->bitmap_left,
+                            face->glyph->bitmap_top, pen_x, base_y);
+        }
+        col++;
+    }
+    FT_Done_Face(face);
+    FT_Done_FreeType(lib);
     return 0;
 }
 

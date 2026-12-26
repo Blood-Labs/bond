@@ -38,8 +38,19 @@ Evidence, all on a private Xvfb: `PASS host drag` (both a cooperative target and
 and a real Chrome page showed `DROP:06-bssh-captures.png` and then `DROP:09-bond-captures.png` after
 two drags from the grid.
 
+## Text and HTML previews
+
+`Kind.Other` files with a text extension (`is_text_name`) now get a 512x512 text preview: FreeType
+draws the first lines of the file into RGBA with `DejaVuSansMono.ttf`, HTML drops its markup, and
+`build_text` writes the medium BC7 chain stamped with the source's date and size. Binary-looking
+bytes are refused. Evidence: `PASS native/shim.blood 13 tests`, `PASS native/build.blood 17`,
+`PASS app/loader.blood 22`, `PASS core/fsmodel.blood 22`; a real window showed the `.md` and
+`.html` tiles as text previews.
+
 ## Follow-ups
 
 - WebP, GIF and BMP still have no decoder. Fondly's `rune` handled them; Bond shows their labels.
+- The text preview hardcodes two monospace font paths; a machine without either shows no text
+  preview and keeps the type label.
 - The `scripts/vendor` bvid default pointed at `~/coding/bvid`; this machine keeps it in
   `~/coding/blood/bvid`.

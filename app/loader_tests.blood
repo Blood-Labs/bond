@@ -705,3 +705,18 @@ test "folder_samples_of_an_empty_folder_are_empty" {
         assert folder_samples(root.clone()).len() == 0u64
     }
 }
+
+test "builds_a_text_preview" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, bondnative.BondSys } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("loader-text")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let src: str = std.path.join(root, "notes.md")
+        std.sys.Fs.write(src.clone(), std.bytes.of_str("# Notes\n\nA paragraph.\n"))?
+        let store: Store = Store.new(root.clone(), .None)
+        assert store.build(src.clone(), bondcore.Kind.Other)
+        let ready: PoolReady = Store.new(root.clone(), .None).read(bondcore.copy_key(src), .M)
+        assert !loader_empty(ready)
+        assert ready.w == 512u32 && ready.h == 512u32
+    }
+}

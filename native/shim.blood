@@ -12,6 +12,8 @@ pub shareable extern service BondSys {
     /// The PNG twins of the JPEG entries; a PNG buffer is decoded whole, with no scaled reads.
     priv fn png_info(src: [u8], mut w: u32, mut h: u32) -> i32 = "bond_png_info"
     priv fn png_rgba(src: [u8], mut out: [u8]) -> i32 = "bond_png_rgba"
+    /// A text preview: `src`'s first lines drawn into `mut out`, `w` by `h`; `html` 1 drops tags.
+    priv fn text_rgba(src: [u8], html: u32, mut out: [u8], w: u32, h: u32) -> i32 = "bond_text_rgba"
     priv fn halve(rgba: [u8], w: u32, h: u32, mut out: [u8]) -> i32 = "bond_halve"
     priv fn bc7(rgba: [u8], w: u32, h: u32, mut out: [u8]) -> i32 = "bond_bc7"
     /// X11 control for the video's child window. Window changes go through bvid's `Screen`;
@@ -53,6 +55,12 @@ pub fn png_info(src: [u8]) -> Option<(u32, u32)> needs { BondSys } {
 /// Decode a PNG into the caller's RGBA buffer at full size.
 pub fn png_rgba(src: [u8], mut out: [u8]) -> bool needs { BondSys } {
     BondSys.png_rgba(src, mut out) == 0
+}
+
+/// A text preview: the first lines of `src` drawn into the caller's square RGBA buffer. `.False`
+/// for binary-looking bytes, or when no monospace font can be opened.
+pub fn text_rgba(src: [u8], html: bool, mut out: [u8], w: u32, h: u32) -> bool needs { BondSys } {
+    BondSys.text_rgba(src, if html { 1u32 } else { 0u32 }, mut out, w, h) == 0
 }
 
 /// The picture's width and height, or the stored thumbnail's when `stored_thumb` is 1.
