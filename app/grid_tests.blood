@@ -203,3 +203,18 @@ test "mosaic_panes_keep_half_a_seam_inside_the_tile" {
     assert std.f32.abs(inner.w - (0.5 - MOSAIC_SEAM)) < 0.0001
     assert std.f32.abs(inner.h - (0.5 - MOSAIC_SEAM)) < 0.0001
 }
+
+test "tile_at_maps_a_window_point_to_its_tile" {
+    let s = gt_state(30u64, 160.0, (1200.0, 800.0))
+    let _geo: bondcore.Geo = lay_out_grid(mut s, 1200.0 - SIDEBAR_W)
+    assert s.cols >= 2u64
+    let x: f32 = SIDEBAR_W + GRID_GAP + s.cell / 2.0
+    let y: f32 = GRID_TOP_BAR_H + GRID_GAP + tile_h(s.cell) / 2.0
+    assert tile_at(s, x, y) == .Some(0u64)
+    // One cell to the right is the second tile in the row.
+    assert tile_at(s, x + s.cell + GRID_GAP, y) == .Some(1u64)
+    // The gap after a tile, the bar above it, and the sidebar beside it hold no tile.
+    assert tile_at(s, SIDEBAR_W + GRID_GAP + s.cell + 1.0, y) == .None
+    assert tile_at(s, x, GRID_TOP_BAR_H - 1.0) == .None
+    assert tile_at(s, SIDEBAR_W - 1.0, y) == .None
+}

@@ -16,7 +16,7 @@ want="file://${path// /%20}"
 rm -f "$out/target.log" "$out/drag.log" "$out/drag-none.log"
 "$out/drag-target" >"$out/target.log" 2>&1 &
 tpid=$!
-trap 'kill "$tpid" 2>/dev/null || true' EXIT
+trap 'kill "$tpid" ${apid:-} 2>/dev/null || true' EXIT
 ready=""
 for _ in $(seq 1 150); do
     grep -q '^ready ' "$out/target.log" 2>/dev/null && { ready=1; break; }
@@ -71,7 +71,69 @@ grep -qx 'done accepted=1 finished=1' "$out/target.log" || {
     exit 1
 }
 
-# 3. Over the app's own window nothing accepts a drop: the app says so and changes nothing.
+# 3. A real gesture starts on a tile inside the app window and ends on the target outside it:
+# the button goes down on the app, the pointer crosses to the target, and only then comes up.
+rm -f "$out/target-held.log" "$out/drag-held.log"
+"$out/drag-target" >"$out/target-held.log" 2>&1 &
+tpid=$!
+ready=""
+for _ in $(seq 1 150); do
+    grep -q '^ready ' "$out/target-held.log" 2>/dev/null && { ready=1; break; }
+    kill -0 "$tpid" 2>/dev/null || break
+    sleep 0.1
+done
+if [ -z "$ready" ]; then
+    cat "$out/target-held.log" >&2
+    echo "error: drag: the target window never appeared for the held drag" >&2
+    exit 1
+fi
+tx=$(awk '/^ready /{print substr($3, 3); exit}' "$out/target-held.log")
+ty=$(awk '/^ready /{print substr($4, 3); exit}' "$out/target-held.log")
+[ -n "$tx" ] && [ -n "$ty" ] || {
+    cat "$out/target-held.log" >&2
+    echo "error: drag: the held drag target printed no window position" >&2
+    exit 1
+}
+xdotool mousemove 10 10
+xdotool mousedown 1
+"$out/spike-host" --mode drag --path "$path" >"$out/drag-held.log" 2>&1 &
+apid=$!
+sleep 0.4
+xdotool mousemove $((tx + 200)) $((ty + 150))
+sleep 0.4
+xdotool mouseup 1
+wait "$apid"
+rc=$?
+if [ "$rc" -ne 0 ]; then
+    cat "$out/drag-held.log" >&2
+    tail -20 "$out/target-held.log" >&2
+    echo "error: drag: the held drag did not report a taken drop (exit $rc)" >&2
+    exit 1
+fi
+grep -qx 'drag=1' "$out/drag-held.log" || {
+    cat "$out/drag-held.log" >&2
+    echo "error: drag: the held drag did not report drag=1" >&2
+    exit 1
+}
+wait "$tpid"
+trc=$?
+if [ "$trc" -ne 0 ]; then
+    cat "$out/target-held.log" >&2
+    echo "error: drag: the target did not finish the held drop (exit $trc)" >&2
+    exit 1
+fi
+grep -qxF "uri=$want" "$out/target-held.log" || {
+    cat "$out/target-held.log" >&2
+    echo "error: drag: the target did not read $want from the held drag" >&2
+    exit 1
+}
+grep -qx 'done accepted=1 finished=1' "$out/target-held.log" || {
+    cat "$out/target-held.log" >&2
+    echo "error: drag: the target did not accept and finish the held drop" >&2
+    exit 1
+}
+
+# 4. Over the app's own window nothing accepts a drop: the app says so and changes nothing.
 xdotool mousemove 10 10
 "$out/spike-host" --mode drag --path "$path" >"$out/drag-none.log" 2>&1 || true
 grep -qx 'drag=0' "$out/drag-none.log" || {

@@ -113,6 +113,41 @@ pub fn lay_out_grid(mut s: bondcore.State, width: f32) -> bondcore.Geo {
     bondcore.Geo { cols, size, gap: GRID_GAP, rows: false }
 }
 
+/// The grid tile under a window point, or `.None` for the bar, the sidebar, a gap, or the space
+/// past the last row. The grid snaps rows, so a point maps straight to `visible.0 + row * cols +
+/// col`; the app's raw pointer handling needs this because a tile carries no pointer handler of
+/// its own.
+pub fn tile_at(s: bondcore.State, x: f32, y: f32) -> Option<u64> {
+    if !(s.screen is bondcore.Screen.Grid) || !(s.layout is bondcore.Layout.Grid) {
+        return .None
+    }
+    let sidebar: f32 = if s.sidebar { SIDEBAR_W } else { 0.0 }
+    let cols: u64 = std.num.max(s.cols, 1u64)
+    let cell: f32 = s.cell
+    let th: f32 = tile_h(cell)
+    let step_x: f32 = cell + GRID_GAP
+    let step_y: f32 = th + GRID_GAP
+    let lx: f32 = x - sidebar - GRID_GAP
+    let ly: f32 = y - GRID_TOP_BAR_H - GRID_GAP
+    if lx < 0.0 || ly < 0.0 {
+        return .None
+    }
+    let col: u64 = std.f32.floor(lx / step_x).to_u64()
+    let row: u64 = std.f32.floor(ly / step_y).to_u64()
+    if col >= cols {
+        return .None
+    }
+    // The gap after a tile is not part of it.
+    if lx - col.to_f32() * step_x > cell || ly - row.to_f32() * step_y > th {
+        return .None
+    }
+    let index: u64 = s.visible.0 + row * cols + col
+    if index >= s.visible.1 || index >= s.entries.len() {
+        return .None
+    }
+    .Some(index)
+}
+
 // ---- the chrome's arithmetic, from `ui/grid.rs` --------------------------------------
 
 /// "3 items", "1 item", "0 items", as Fondly's `count_label`.
@@ -830,6 +865,15 @@ priv fn draw_tile(s: bondcore.State, p: Pool, index: u64, st: GridStyles, mut v:
                 })
             }
         })
+        // A tile takes its press here and nothing else: the app reads the raw pointer stream for
+        // the click and the drag, because the toolkit cannot start a drag on a node that also
+        // carries an input handler. The surface covers the picture and the label, and sits under
+        // the mark and check layers so those keep their own presses.
+        v.rect("tile-surface-${index}", ui.Box {
+            w: .Fill,
+            h: .Fill,
+        })
+        v.on_input(|move _e| ui.Reply.Take)
         if marked {
             v.rect("mark-ring", ui.Box {
                 w: .Fixed { pt: cell },
@@ -863,8 +907,6 @@ priv fn draw_tile(s: bondcore.State, p: Pool, index: u64, st: GridStyles, mut v:
             })
         }
     })
-    v.on_drag(|ev: ui.DragEvent| -> Option<bondcore.Action> { tile_drag(index, ev) })
-    v.on_input(|move e2| tile_press(index, move e2))
 }
 
 // ---- the grid and its drag box ---------------------------------------------------

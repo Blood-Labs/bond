@@ -9,7 +9,7 @@ want=v0.0.22
 # bvid's native player, pinned. BVID_REPO lets a checkout elsewhere be used; the commit is fixed.
 # `711b45f` is the first copy with `Screen.resize`/`hide`/`show` and `Event.Restart`.
 bvid=711b45f10cbf33be3ffde7254d955a0878563427
-bvid_repo=${BVID_REPO:-/home/kevin/coding/bvid}
+bvid_repo=${BVID_REPO:-/home/kevin/coding/blood/bvid}
 
 apply_patches() {
   shopt -s nullglob

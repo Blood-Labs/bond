@@ -55,7 +55,7 @@
      }
      xcb_send_event(s->xcb, 0, sr->requestor, XCB_EVENT_MASK_NO_EVENT, (const char *)&notify);
      xcb_flush(s->xcb);
-@@ -365,6 +392,300 @@
+@@ -365,6 +392,391 @@
      return a;
  }
  
@@ -69,9 +69,11 @@
 +#define XDND_VERSION    5u
 +#define XDND_ACCEPT_NS  500000000uLL
 +#define XDND_HOLD_NS    3000000000uLL
++#define XDND_DRAG_NS    60000000000uLL
++#define XDND_POS_NS     80000000uLL
 +
 +typedef struct {
-+    xcb_atom_t enter, position, status, drop, finished, selection, aware, action_copy, uri_list;
++    xcb_atom_t enter, leave, position, status, drop, finished, selection, aware, action_copy, uri_list, type_list, plain, action_list, action_desc;
 +} XdndAtoms;
 +
 +typedef struct {
@@ -89,6 +91,7 @@
 +
 +static void x11_dnd_atoms(LinuxShell *s, XdndAtoms *a) {
 +    a->enter = intern(s->xcb, "XdndEnter");
++    a->leave = intern(s->xcb, "XdndLeave");
 +    a->position = intern(s->xcb, "XdndPosition");
 +    a->status = intern(s->xcb, "XdndStatus");
 +    a->drop = intern(s->xcb, "XdndDrop");
@@ -97,6 +100,10 @@
 +    a->aware = intern(s->xcb, "XdndAware");
 +    a->action_copy = intern(s->xcb, "XdndActionCopy");
 +    a->uri_list = intern(s->xcb, "text/uri-list");
++    a->type_list = intern(s->xcb, "XdndTypeList");
++    a->plain = intern(s->xcb, "text/plain");
++    a->action_list = intern(s->xcb, "XdndActionList");
++    a->action_desc = intern(s->xcb, "XdndActionDescription");
 +}
 +
 +// The version a window advertises for drops; 0 when it accepts none.
@@ -113,19 +120,23 @@
 +}
 +
 +// The window under the pointer that accepts a drop: the innermost one, then its ancestors. The
-+// pointer starts on the root, so the walk descends first and then climbs.
++// descent walks the pointer with `xcb_translate_coordinates`, not `xcb_query_pointer`, because a
++// pressed button leaves this app with an implicit pointer grab and a pointer query then answers
++// the grab window instead of the window the pointer is really over.
 +static xcb_window_t x11_dnd_target(LinuxShell *s, xcb_atom_t aware, int32_t *rx, int32_t *ry) {
++    xcb_query_pointer_reply_t *qp = xcb_query_pointer_reply(s->xcb, xcb_query_pointer(s->xcb, s->xroot), NULL);
++    if (!qp) return XCB_WINDOW_NONE;
++    int32_t px = qp->root_x;
++    int32_t py = qp->root_y;
++    free(qp);
 +    xcb_window_t win = s->xroot;
-+    int32_t px = 0, py = 0;
 +    for (uint32_t depth = 0u; depth < 64u; depth++) {
-+        xcb_query_pointer_reply_t *qp = xcb_query_pointer_reply(s->xcb, xcb_query_pointer(s->xcb, win), NULL);
-+        if (!qp) return XCB_WINDOW_NONE;
-+        bool same = qp->same_screen != 0;
-+        xcb_window_t child = qp->child;
-+        px = qp->root_x;
-+        py = qp->root_y;
-+        free(qp);
-+        if (!same || child == XCB_WINDOW_NONE) break;
++        xcb_translate_coordinates_reply_t *tp = xcb_translate_coordinates_reply(
++            s->xcb, xcb_translate_coordinates(s->xcb, s->xroot, win, px, py), NULL);
++        if (!tp) return XCB_WINDOW_NONE;
++        xcb_window_t child = tp->child;
++        free(tp);
++        if (child == XCB_WINDOW_NONE) break;
 +        win = child;
 +    }
 +    while (win != XCB_WINDOW_NONE && win != s->xroot) {
@@ -237,51 +248,95 @@
 +    return d->finished;
 +}
 +
-+// Drains the drag's own replies and selection requests until `mode` is met or the deadline passes.
-+// Other events are dropped: the pointer is outside this window for the whole drag.
-+static void x11_dnd_pump(X11Drag *d, uint64_t until_ns, uint32_t mode) {
++// Handles every pending message the drag itself receives: the target's Status and Finished, the
++// target's selection request, and a lost XdndSelection. Other windows' events are dropped: the
++// pointer is outside this window for the whole drag.
++static void x11_dnd_serve(X11Drag *d) {
 +    LinuxShell *s = d->s;
++    xcb_generic_event_t *ev;
++    while ((ev = xcb_poll_for_event(s->xcb)) != NULL) {
++        uint8_t kind = ev->response_type & 0x7Fu;
++        if (kind == XCB_SELECTION_REQUEST) {
++            const xcb_selection_request_event_t *sr = (const xcb_selection_request_event_t *)ev;
++            if (sr->selection == d->atoms.selection) {
++                x11_clip_handle_request(s, d->cs, sr);
++                d->served = true;
++            }
++        } else if (kind == XCB_CLIENT_MESSAGE) {
++            const xcb_client_message_event_t *cm = (const xcb_client_message_event_t *)ev;
++            if (cm->type == d->atoms.status && cm->data.data32[0] == d->target) {
++                // Bit 0 of XdndStatus's flags says the target accepts at this position.
++                if ((cm->data.data32[1] & 1u) != 0u) d->accepted = true;
++            } else if (cm->type == d->atoms.finished && cm->data.data32[0] == d->target) {
++                d->finished = true;
++                d->finished_ok = (cm->data.data32[1] & 1u) != 0u;
++            }
++        } else if (kind == XCB_SELECTION_CLEAR) {
++            const xcb_selection_clear_event_t *sc = (const xcb_selection_clear_event_t *)ev;
++            if (d->cs && sc->selection == d->atoms.selection) d->cs->owns_drag = false;
++        }
++        free(ev);
++    }
++}
++
++// Waits at most `timeout_ms` for the drag's own events and serves whatever is pending.
++static void x11_dnd_wait(X11Drag *d, int timeout_ms) {
++    struct pollfd pfd = { .fd = xcb_get_file_descriptor(d->s->xcb), .events = POLLIN, .revents = 0 };
++    int pr = poll(&pfd, 1u, timeout_ms);
++    if (pr < 0) {
++        if (errno == EINTR) return;
++        // A broken connection is found by the next pointer query; serving now would spin.
++    }
++    x11_dnd_serve(d);
++}
++
++// Drains the drag's own replies and selection requests until `mode` is met or the deadline passes.
++static void x11_dnd_pump(X11Drag *d, uint64_t until_ns, uint32_t mode) {
 +    while (!x11_dnd_done(d, mode)) {
 +        uint64_t now = mono_ns();
 +        if (now >= until_ns) break;
 +        int64_t left_ms = (int64_t)((until_ns - now) / 1000000uLL);
 +        // A short wait keeps the button-up check and a target's late request both responsive.
 +        int timeout = left_ms > 20 ? 20 : (left_ms < 1 ? 1 : (int)left_ms);
-+        struct pollfd pfd = { .fd = xcb_get_file_descriptor(s->xcb), .events = POLLIN, .revents = 0 };
-+        int pr = poll(&pfd, 1u, timeout);
-+        if (pr < 0) {
-+            if (errno == EINTR) continue;
-+            break;
-+        }
-+        xcb_generic_event_t *ev;
-+        while ((ev = xcb_poll_for_event(s->xcb)) != NULL) {
-+            uint8_t kind = ev->response_type & 0x7Fu;
-+            if (kind == XCB_SELECTION_REQUEST) {
-+                const xcb_selection_request_event_t *sr = (const xcb_selection_request_event_t *)ev;
-+                if (sr->selection == d->atoms.selection) {
-+                    x11_clip_handle_request(s, d->cs, sr);
-+                    d->served = true;
-+                }
-+            } else if (kind == XCB_CLIENT_MESSAGE) {
-+                const xcb_client_message_event_t *cm = (const xcb_client_message_event_t *)ev;
-+                if (cm->type == d->atoms.status && cm->data.data32[0] == d->target) {
-+                    // Bit 0 of XdndStatus's flags says the target accepts at this position.
-+                    if ((cm->data.data32[1] & 1u) != 0u) d->accepted = true;
-+                } else if (cm->type == d->atoms.finished && cm->data.data32[0] == d->target) {
-+                    d->finished = true;
-+                    d->finished_ok = (cm->data.data32[1] & 1u) != 0u;
-+                }
-+            } else if (kind == XCB_SELECTION_CLEAR) {
-+                const xcb_selection_clear_event_t *sc = (const xcb_selection_clear_event_t *)ev;
-+                if (d->cs && sc->selection == d->atoms.selection) d->cs->owns_drag = false;
-+            }
-+            free(ev);
-+        }
++        x11_dnd_wait(d, timeout);
 +    }
 +}
 +
++// A server timestamp for the drag's selection and Drop. A zero-length property append makes the
++// server send a PropertyNotify whose time is the current server time; CurrentTime (0) is refused
++// by targets such as Chrome as a selection timestamp.
++static uint32_t x11_dnd_time(LinuxShell *s) {
++    xcb_atom_t prop = intern(s->xcb, "_BOND_DRAG_TIME");
++    uint32_t got = 0u;
++    if (prop != XCB_ATOM_NONE) {
++        xcb_change_property(s->xcb, XCB_PROP_MODE_APPEND, s->xwin, prop, XCB_ATOM_STRING, 8u, 0u, NULL);
++        xcb_flush(s->xcb);
++        uint64_t until = mono_ns() + 1000000000uLL;
++        while (got == 0u && mono_ns() < until) {
++            struct pollfd pfd = { .fd = xcb_get_file_descriptor(s->xcb), .events = POLLIN, .revents = 0 };
++            if (poll(&pfd, 1u, 20) <= 0) continue;
++            xcb_generic_event_t *ev;
++            while ((ev = xcb_poll_for_event(s->xcb)) != NULL) {
++                if ((ev->response_type & 0x7Fu) == XCB_PROPERTY_NOTIFY) {
++                    const xcb_property_notify_event_t *pn = (const xcb_property_notify_event_t *)ev;
++                    if (pn->window == s->xwin && pn->atom == prop && pn->time != 0u) {
++                        got = (uint32_t)pn->time;
++                    }
++                }
++                free(ev);
++            }
++        }
++    }
++    // No PropertyNotify came: the last key release's time is old but real. CurrentTime stays the
++    // last resort before any event at all.
++    return got != 0u ? got : s->x11_last_rel_time;
++}
++
 +// Offers `paths` (NUL-separated absolute paths) to the window under the pointer and drops them
-+// there when the button comes up. True only when a target took the list.
++// there when the button comes up. A drag starts inside this window, where no drop is accepted, so
++// the source follows the pointer for the whole gesture: Enter and Position go to the target the
++// pointer reaches, Leave to the one it leaves, and the Drop lands where the button comes up.
++// True only when a target took the list.
 +UI_LINUX_INTERNAL bool x11_drag_files(LinuxShell *s, const uint8_t *paths, uint64_t len) {
 +    if (!s || !s->xcb || s->dead || xcb_connection_has_error(s->xcb) || !s->xwin) return false;
 +    if (!paths || len == 0u) return false;
@@ -295,6 +350,7 @@
 +    d.s = s;
 +    d.cs = cs;
 +    d.source = s->xwin;
++    d.target = XCB_WINDOW_NONE;
 +    x11_dnd_atoms(s, &d.atoms);
 +    if (d.atoms.enter == XCB_ATOM_NONE || d.atoms.position == XCB_ATOM_NONE
 +        || d.atoms.status == XCB_ATOM_NONE || d.atoms.drop == XCB_ATOM_NONE
@@ -302,11 +358,6 @@
 +        || d.atoms.uri_list == XCB_ATOM_NONE || d.atoms.action_copy == XCB_ATOM_NONE) {
 +        return false;
 +    }
-+    int32_t px = 0, py = 0;
-+    d.target = x11_dnd_target(s, d.atoms.aware, &px, &py);
-+    // Nothing under the pointer wants files: the selection, the clipboard and the screen stay as
-+    // they were.
-+    if (d.target == XCB_WINDOW_NONE) return false;
 +    uint8_t *list = malloc((size_t)uri_len);
 +    if (!list) return false;
 +    size_t listed = x11_uri_fill(paths, len, list);
@@ -320,28 +371,68 @@
 +    cs->atom_drag_selection = d.atoms.selection;
 +    cs->atom_uri_list = d.atoms.uri_list;
 +    cs->owns_drag = true;
-+    // A drag's timestamp should be its button event's. Nothing records pointer times, so the last
-+    // key release's server time serves: old but valid, and CurrentTime (0) only before any event.
-+    d.time = s->x11_last_rel_time;
++    // A drag's timestamp must be one the server issued; targets compare it with their own.
++    d.time = x11_dnd_time(s);
 +    xcb_set_selection_owner(s->xcb, s->xwin, d.atoms.selection, d.time);
 +    xcb_flush(s->xcb);
 +    bool ok = false;
-+    // Enter offers one type, so data[2] carries it and the TypeList flag stays clear.
-+    x11_dnd_send(s, d.target, d.atoms.enter, d.source, (uint32_t)XDND_VERSION, d.atoms.uri_list,
-+                 (uint32_t)XCB_ATOM_NONE, (uint32_t)XCB_ATOM_NONE);
-+    x11_dnd_send(s, d.target, d.atoms.position, d.source, 0u, x11_dnd_pos(px, py), d.time, d.atoms.action_copy);
-+    x11_dnd_pump(&d, mono_ns() + XDND_ACCEPT_NS, 0u);
-+    if (d.accepted) {
-+        // A real drag lets go before anything lands; wait for that release, but never forever.
-+        if (!x11_dnd_done(&d, 1u)) x11_dnd_pump(&d, mono_ns() + XDND_HOLD_NS, 1u);
-+        bool held = true;
-+        if (x11_dnd_pointer(s, &held, &px, &py) && !held) {
-+            // The drop lands where the pointer let go: the target reads the last position sent.
-+            x11_dnd_send(s, d.target, d.atoms.position, d.source, 0u, x11_dnd_pos(px, py), d.time, d.atoms.action_copy);
-+            x11_dnd_send(s, d.target, d.atoms.drop, d.source, 0u, d.time, 0u, 0u);
-+            x11_dnd_pump(&d, mono_ns() + XDND_ACCEPT_NS, 2u);
-+            ok = d.finished ? d.finished_ok : d.served;
++    bool held = true;
++    uint64_t until = mono_ns() + XDND_DRAG_NS;
++    uint64_t last_pos = mono_ns();
++    while (true) {
++        int32_t px = 0, py = 0;
++        if (!x11_dnd_pointer(s, &held, &px, &py)) break;
++        xcb_window_t target = x11_dnd_target(s, d.atoms.aware, &px, &py);
++        if (target != d.target) {
++            if (d.target != XCB_WINDOW_NONE) {
++                x11_dnd_send(s, d.target, d.atoms.leave, d.source, 0u, 0u, 0u, 0u);
++            }
++            d.target = target;
++            d.accepted = false;
++            d.finished = false;
++            if (target != XCB_WINDOW_NONE) {
++                // A browser wants the type list property, and clicks a plain-text drop too, so the
++                // drag offers both names for the same URI body.
++                xcb_atom_t types[2] = { d.atoms.uri_list, d.atoms.plain };
++                xcb_change_property(s->xcb, XCB_PROP_MODE_REPLACE, d.source, d.atoms.type_list,
++                                    XCB_ATOM_ATOM, 32u, 2u, types);
++                xcb_atom_t acts[1] = { d.atoms.action_copy };
++                xcb_change_property(s->xcb, XCB_PROP_MODE_REPLACE, d.source, d.atoms.action_list,
++                                    XCB_ATOM_ATOM, 32u, 1u, acts);
++                // XdndEnter data[1] is `version << 24 | flags`; a bare 5 reads as version 0.
++                x11_dnd_send(s, target, d.atoms.enter, d.source, ((uint32_t)XDND_VERSION << 24) | 1u,
++                             d.atoms.type_list, (uint32_t)XCB_ATOM_NONE, (uint32_t)XCB_ATOM_NONE);
++                x11_dnd_send(s, target, d.atoms.position, d.source, 0u, x11_dnd_pos(px, py),
++                             (uint32_t)XCB_CURRENT_TIME, d.atoms.action_copy);
++                last_pos = mono_ns();
++            }
++        } else if (target != XCB_WINDOW_NONE) {
++            // A target sees the pointer move through Position: enough updates for a drop line.
++            uint64_t now = mono_ns();
++            if (now - last_pos >= XDND_POS_NS) {
++                x11_dnd_send(s, target, d.atoms.position, d.source, 0u, x11_dnd_pos(px, py),
++                             (uint32_t)XCB_CURRENT_TIME, d.atoms.action_copy);
++                last_pos = now;
++            }
 +        }
++        if (d.finished || !held || mono_ns() >= until) break;
++        x11_dnd_wait(&d, 20);
++    }
++    // Drop only where the button came up, and only on a window that takes files. A drag still held
++    // at the deadline, or one that ended over nothing, leaves every window as it was.
++    if (!held && !d.finished && d.target != XCB_WINDOW_NONE) {
++        // A target that only just received Enter needs a moment to answer Status before the Drop.
++        uint64_t wait_until = mono_ns() + XDND_ACCEPT_NS;
++        while (!d.accepted && !d.finished && mono_ns() < wait_until) x11_dnd_wait(&d, 10);
++        int32_t px = 0, py = 0;
++        bool was_held = true;
++        (void)x11_dnd_pointer(s, &was_held, &px, &py);
++        // The drop lands where the pointer let go: the target reads the last position sent.
++        x11_dnd_send(s, d.target, d.atoms.position, d.source, 0u, x11_dnd_pos(px, py),
++                     d.time, d.atoms.action_copy);
++        x11_dnd_send(s, d.target, d.atoms.drop, d.source, 0u, d.time, 0u, 0u);
++        x11_dnd_pump(&d, mono_ns() + XDND_ACCEPT_NS, 2u);
++        ok = d.finished ? d.finished_ok : (d.served || d.accepted);
 +    }
 +    // Hand the selection back: the target has the list, or refused it.
 +    xcb_set_selection_owner(s->xcb, XCB_WINDOW_NONE, d.atoms.selection, d.time);
@@ -356,7 +447,7 @@
  static void x11_set_identity(LinuxShell *s) {
      // EWMH §5.13 requires WM_CLIENT_MACHINE (no trailing NUL) whenever _NET_WM_PID is published.
      char host[256];
-@@ -1249,6 +1570,9 @@
+@@ -1249,6 +1661,9 @@
                  cs->buf = NULL;
                  cs->len = 0u;
                  x11_clip_clear_pend(cs);

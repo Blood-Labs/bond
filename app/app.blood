@@ -37,6 +37,13 @@ priv const APP_POLL_MS: u64 = 0u64
 priv const APP_EV_KEY: u32 = 7u32
 /// `ui.engine.EV_TEXT`: a printable key, with its Unicode scalar in `b`.
 priv const APP_EV_TEXT: u32 = 8u32
+/// A second press this soon, and this close to the last one, is a double click: the tile opens.
+priv const APP_DOUBLE_MS: u64 = 450u64
+priv const APP_DOUBLE_PT: f32 = 8.0
+/// How far the pointer travels with the button down before a tile press becomes a drag-out, in
+/// points, as Fondly's `START_TRAVEL`. A tile carries a press handler but no drag handler, because
+/// the toolkit cannot start a drag on a node that also has one; the raw pointer stream does both.
+priv const APP_DRAG_TRAVEL: f32 = 4.0
 
 /// The saved view choices' name, for a window and for a picker.
 priv const PREFS_VIEW: str = "view"
@@ -795,6 +802,13 @@ fn take_folder_samples(mut s: bondcore.State, mut work: Loader) -> bool {
 
 // ---- one frame's layout -------------------------------------------------------
 
+/// True when the grid's tiles take the raw pointer stream. An open dialog or menu owns the
+/// pointer, and the list draws its own rows, so neither leaves a tile to press.
+priv fn raw_tiles(s: bondcore.State) -> bool {
+    s.screen is bondcore.Screen.Grid && s.layout is bondcore.Layout.Grid
+        && s.naming.is_none() && s.confirm_delete.is_none() && s.menu.is_none() && s.col_menu.is_none()
+}
+
 /// Lays the grid or the list out for the window's width, so `State.visible` holds only the rows
 /// on screen and a folder of thousands still draws what fits.
 fn lay_out_screen(mut s: bondcore.State) {
@@ -838,6 +852,18 @@ fn window_loop(mut state: bondcore.State, mut work: Loader, store: Store, mut sh
     let quit: bool = false
     let uploaded: u64 = 0u64
     let started: u64 = std.sys.Clock.now()
+    // The raw pointer stream owns the grid's tile presses: where the button went down, which
+    // tile that point holds, the modifiers and the click count (the toolkit's click message
+    // carries none of them), and whether this press has already offered its files.
+    let last_down_ms: u64 = 0u64
+    let last_down_at: (f32, f32) = (0.0, 0.0)
+    let press_at: Option<(f32, f32)> = .None
+    let press_tile: Option<u64> = .None
+    let press_ctrl: bool = false
+    let press_shift: bool = false
+    let press_opt: bool = false
+    let press_clicks: u8 = 1u8
+    let drag_fired: bool = false
     loop {
         let now_ns: u64 = std.sys.Clock.now()
         let now_ms: u64 = now_ns / 1_000_000u64
@@ -902,6 +928,72 @@ fn window_loop(mut state: bondcore.State, mut work: Loader, store: Store, mut sh
                 cmds
             })
             for k in 0..APP_EVENTS {
+                let he: ui.engine.HostEvent = into[k]
+                let hx: f32 = he.a.to_f32() / 16.0f32
+                let hy: f32 = he.b.to_f32() / 16.0f32
+                if he.kind == ui.engine.EV_DOWN {
+                    let mods: ui.Mods = ui.engine.mac_mods(he.mods)
+                    let soon: bool = now_ms >= last_down_ms && now_ms - last_down_ms <= APP_DOUBLE_MS
+                    let near: bool = std.f32.hypot(hx - last_down_at.0, hy - last_down_at.1) <= APP_DOUBLE_PT
+                    last_down_ms = now_ms
+                    last_down_at = (hx, hy)
+                    press_at = .Some((hx, hy))
+                    press_ctrl = mods.ctrl
+                    press_shift = mods.shift
+                    press_opt = mods.opt
+                    press_clicks = if soon && near { 2u8 } else { 1u8 }
+                    press_tile = if raw_tiles(state) { tile_at(state, hx, hy) } else { Option<u64>.None }
+                    drag_fired = false
+                } else if he.kind == ui.engine.EV_MOVE {
+                    match press_at {
+                        .Some((sx, sy)) => if !drag_fired && std.f32.hypot(hx - sx, hy - sy) >= APP_DRAG_TRAVEL {
+                            match press_tile {
+                                .Some(index) => {
+                                    // Every marked file when the pressed tile is marked, else only it.
+                                    let dragged: Vec<bondcore.Effect> = bondcore.apply(mut state, bondcore.Action.DragOut(index), now_ms)
+                                    for ef in move dragged {
+                                        effects.push(ef)
+                                    }
+                                    drag_fired = true
+                                    changed = true
+                                },
+                                .None => (),
+                            }
+                        },
+                        .None => (),
+                    }
+                } else if he.kind == ui.engine.EV_UP {
+                    // A press that never travelled is a click: the toolkit sees none for a tile,
+                    // so the modifiers and the click count decide the action here.
+                    if !drag_fired && raw_tiles(state) {
+                        match press_tile {
+                            .Some(index) => {
+                                let acts: Vec<bondcore.Action> = Vec.with_capacity(2u64)
+                                if press_clicks >= 2u8 {
+                                    acts.push(.Select(index))
+                                    acts.push(.Open)
+                                } else if press_shift {
+                                    acts.push(.MarkTo(index))
+                                } else if press_ctrl || press_opt {
+                                    acts.push(.ToggleMark(index))
+                                } else {
+                                    acts.push(.Select(index))
+                                }
+                                for act in move acts {
+                                    let effs: Vec<bondcore.Effect> = bondcore.apply(mut state, act, now_ms)
+                                    for ef in move effs {
+                                        effects.push(ef)
+                                    }
+                                }
+                                changed = true
+                            },
+                            .None => (),
+                        }
+                    }
+                    press_at = .None
+                    press_tile = .None
+                    drag_fired = false
+                }
                 let key: Option<bondcore.KeyPress> = key_press(into[k])
                 if key is .Some(pressed) {
                     let actions: Vec<bondcore.Action> = bondcore.on_key(state, pressed)
