@@ -1,14 +1,16 @@
 # bond
 
-![A bond BC7 spike window: 600 tiles, each a BC7 copy with its whole mip chain](assets/spike-bc7.png)
+[![MIT license](https://img.shields.io/badge/license-MIT-4c8dff)](LICENSE)
 
-**A photo viewer written in [Blood](https://github.com/anomalyco/blood). Your files are the closest thing to a life you can browse, and bond keeps that bloodline on screen.**
+![The bond BC7 spike window: 600 tiles, each a BC7 copy with its whole mip chain](assets/spike-bc7.png)
 
-Every photo you keep is a piece of your life parked on a disk you will open twice at most: once to save it, once to look. Fondly got it there. bond is the version that stops making you wait for the look — same family, sharper teeth. It keeps each picture as BC7, a format the GPU reads like blood in a vein: no decode, no re-upload, no blank tile while the machine thinks.
+**A native photo viewer for Linux, written in [Blood](https://github.com/anomalyco/blood).** Each picture is kept as a BC7 copy the GPU reads directly, so a zoom swaps a mip instead of decoding a file: no blank tile while the machine thinks. It is the Blood port of Fondly's Rust viewer, keeps Fondly's tests as the behaviour spec, and keeps Fondly's rule that a photo folder is read, never rewritten.
+
+Every photo you keep is a piece of a life parked on a disk you will open twice at most: once to save it, once to look. bond is the version that stops making you wait for the look.
 
 The name is the relation. Blood is the language; the bond is what you have with the files.
 
-> **Status: the viewer is being joined.** 2026-12-25: all 22 worker cards are merged and every one passes its `scripts/check` (last full run 329 tests); the three spikes are decided — `bc7-spike` go, `glide-spike` fallback (tiles snap, fades and scaling stay), `video-spike` pass (mpv inside bond's window for 30 s, no blank sample); host patches pass. Join stage 1 is in: `core/state.blood` dispatches every action (`PASS core/state.blood 10 tests`). Stage 2 is in: `native/shim.c` decodes JPEG and HEIF and halves, and `native/build.blood` writes both copy files (`PASS native/shim.blood 8 tests`, `PASS native/build.blood 14 tests`); the decode gap the plan never assigned is recorded in [the postmortem](docs/postmortem/2026-12-25-join-build-shim-stub.md). `app/main.blood` is still a 4-line stub, so there is no viewer window yet. Design and cards: [plans/bond.md](plans/bond.md).
+> **Status: the window opens; the join is nearly done.** All 22 worker cards are merged and every one passes its `scripts/check` (410 tests at the last recorded full run on `main`); the three spikes are decided — `bc7-spike` go, `glide-spike` fallback (tiles snap, fades and scaling stay), `video-spike` pass (mpv inside bond's window for 30 s, no blank sample); host patches pass. Join stage 1 is in: `core/state.blood` dispatches every action (`PASS core/state.blood 18 tests`). Stage 2 is in: `native/shim.c` decodes JPEG and HEIF and halves, and `native/build.blood` writes both copy files (`PASS native/shim.blood 8 tests`, `PASS native/build.blood 14 tests`); the decode gap the plan never assigned is recorded in [the postmortem](docs/postmortem/2026-12-25-join-build-shim-stub.md). The app now opens its window, lists a folder, draws the grid bar and tiles, builds a video thumbnail from a clip's midpoint frame, and fills folder tiles with live mosaics. Left for the join: window size and input, the full-size viewer, in-window video, the scenes and the bench, then packaging. Two known gaps today: the grid lays out for a 1200 pt window rather than the real width, and app input has not been driven end to end. Design and cards: [plans/bond.md](plans/bond.md).
 >
 > The rename to `bond` is done in the GitHub repository, this directory, the package and the namespace.
 
@@ -43,31 +45,30 @@ Also proven and recorded in [checks.md](.harness/bond/checks.md): an mpv child w
 
 The screenshots come from `scripts/readme-capture`, which opens the spike window on a private Xvfb with software Vulkan, so no desktop window or private data can appear in the shot.
 
-## What The Merged Cards Already Do
+## What Already Works
 
-Each capability below is a merged card with its ported Rust tests, not a mock-up; the app that wires them together is the join, still in progress.
+Each capability below is a merged card with its ported Rust tests, not a mock-up, and the app now wires them together into a window.
 
+- The app opens the window, lists a folder and runs the key and action loop; the grid draws its top bar (crumbs, count, Folders/New/Layout, the four sorts and a zoom slider), its tiles and its drag box.
 - `fs-list` lists real folders, bookmarks and mounted drives; `sorting` orders them by name, date, size or kind.
 - `state-nav` and `keys` handle keyboard movement, history, typing and full screen; `marquee` and `state-marks` select and mark ranges.
 - `tiers` picks the smallest copy that covers the pixels on screen and `pool` keeps those pages on the GPU, so a zoom swaps a mip instead of decoding a file.
 - `copy-format` fixes the on-disk pages — a 64-byte header, levels smallest first, each `ceil(w/4) * ceil(h/4) * 16` bytes — and `sharp-cap` keeps sharp copies under the configured cap (`sharp_cap_gb`) by evicting the oldest first, and refuses to delete any name that is not 32 hex digits plus `.bl` in a two-hex-digit folder.
-- `pick-state` and `view-pickbar` give the Trash flow its confirmation and bar. The viewer window itself is the join's remaining work.
+- `pick-state` and `view-pickbar` give the Trash flow its confirmation and bar; the full-size viewer view is still a join card.
 - Folder tiles show a live mosaic of the folder's own photos and clips (`folder-mosaic`): the loader lists the folder off the UI thread, and each pane is a pool copy clipped to cover its pane.
+- Video tiles show a frame from the clip's midpoint (`video-thumbs`), built through the same decode-halve-BC7 chain as a photo.
 
-## What Exists Today
+## Where The Code Is
 
-- `workspace.blood` with the `bondcore`, `bondnative` and `bond` packages.
-- `core/types.blood`: `Kind`, `Entry`, `Sort`, `SortKey`, `Screen`, `Prefs`, `Pick`, `Naming`, `Pane`, `Geo`, `Ask`, `Action`, `State`, and the new `Key`, `KeyPress`, `Effect`, `Class`, `Need`, `Look`.
-- `core/state.blood`: `apply` sends every action to its card and owns the rules no card owns (`PASS core/state.blood 10 tests`).
-- `native/shim.c`: JPEG and HEIF decode, box halving, BC7, plus the X11 child-window helpers the video spike needs. It declares the slices of `turbojpeg.h` and `heif.h` it calls, because this machine has their runtime libraries but not the development headers.
-- `native/build.blood`: `build_copies` writes a `.bm` chain down to 1x1 and a `.bl` holding the 1024 and 2048 levels; `first_picture` reuses a readable copy or builds one.
-- `patches/ui/{bc7,x11-id,buttons,scale,dragout}.patch`: BC7 page layers with mips, the X11 window id, right/middle buttons, `Xft.dpi` scale, XDND drag out.
-- Spikes: `app/spike_{bc7,glide,video,host}.blood` with `scripts/{spike-bc7,spike-bc7-runs,spike-glide,spike-video,check-host}`.
-- `scripts/vendor`, `cc`, `card`, `check`, `merge-card`, `fixtures`, `readme-capture`; the `blood-tui` skill.
-- All 22 cards merged under `core/` and `app/`, each with the Rust tests it ported; `scripts/check` is green on every file, and the last full run was 329 tests.
-- `app/main.blood` is the 4-line stub the join replaces: no window, no grid, no viewer yet.
+- `workspace.blood` — the `bondcore`, `bondnative` and `bond` packages, with the toolchain pinned to Blood 0.0.22.
+- `core/` — the viewer logic ported from Fondly, one module per card plus its `_tests.blood`; `core/types.blood` holds the whole contract (`Kind`, `Entry`, `State`, `Action`, `Effect`, `Look`, …), and `core/state.blood` is `apply`, which sends every action to its card and owns the rules no card owns (`PASS core/state.blood 18 tests`).
+- `native/` — `shim.c` decodes JPEG and HEIF, halves and encodes BC7, and holds the X11 child-window helpers the video spike needs; it declares the slices of `turbojpeg.h` and `heif.h` it calls because this machine has their runtime libraries but not the development headers. `build.blood` writes the copy files (`build_copies` writes a `.bm` chain down to 1x1 and a `.bl` holding the 1024 and 2048 levels), and `third_party/bc7enc16/` is the vendored encoder.
+- `app/` — the window: `main.blood` provides the host layers and calls `bond.run()`, `app.blood` runs the key, action and effect loop, `loader.blood` builds copies off the UI thread, `pool.blood` keeps GPU pages, and `grid.blood`, `list.blood`, `sidebar.blood`, `dialogs.blood` and `pickbar.blood` draw the views.
+- `patches/ui/` — one patch per change to the vendored Blood `ui` package: BC7 page layers with mips, the X11 window id, right and middle buttons, `Xft.dpi` scale, and XDND drag out.
+- `scripts/` — `vendor`, `build`, `check`, `card`, `merge-card`, `fixtures`, `readme-capture`, and the spike gates.
+- `plans/bond.md` — the design and the card list; `.harness/bond/` holds progress and the claims that were checked. `app/spike_{bc7,glide,video,host}.blood` are the spike apps behind the numbers above.
 
-## Build And Check
+## Build, Check And Run
 
 Blood 0.0.22 lives in `~/.blood/bin` and is not on `PATH`. Clone its source once, then copy the packages and type-check the workspace:
 
@@ -83,7 +84,16 @@ PATH="$HOME/.blood/bin:$PATH" BLOOD_CC="$PWD/scripts/cc" blood check core native
 scripts/check core/types.blood 1
 ```
 
-`scripts/fixtures [DIR] [--plain]` writes deterministic synthetic media — 312 JPEG, 40 HEIC and 10 short videos — into `DIR` (default `.local/fixtures`), and refuses any path outside this repo. Here the HEIC files carry AV1 in a HEIF container because libheif has no HEVC encoder on this machine; it decodes them, and a machine with the plugin writes real HEVC.
+Build and install it as a command, then open a folder:
+
+```sh
+scripts/build
+bond /path/to/photos
+```
+
+`scripts/build` runs `scripts/vendor` and `blood build bond.main`, then installs the binary as `~/.local/bin/bond` (`BOND_DEST` changes the path; `--dry-run` prints the two commands and changes nothing). `bond PATH` opens a folder, `bond --help` prints the argument list, and `bond --pick open|save|dir --out FILE [--multiple] [--dir DIR] [--name NAME]` runs the file-picker mode.
+
+`scripts/fixtures [DIR] [--plain]` writes deterministic synthetic media — 312 JPEG, 40 HEIC and 10 short videos — into `DIR` (default `.local/fixtures`), and refuses any path outside the repo's `.local/` or `build/`. Here the HEIC files carry AV1 in a HEIF container because libheif has no HEVC encoder on this machine; it decodes them, and a machine with the plugin writes real HEVC.
 
 ## Run The Proofs
 
@@ -133,7 +143,7 @@ scripts/merge-card CARD FILE.blood MIN_TESTS
 - Real names, paths and frames never enter Git, logs or worker prompts. `.local/` is ignored.
 - Tests write only in `std.r#test.TempDir`, and never open the user's real photos.
 - Sharp copies live in the folder named by `sharp_dir` in the config; only names of 32 hex digits plus `.bl` inside two-hex-digit folders may be deleted.
-- Fondly stays installed. Installation and an uninstall path are planned, not implemented.
+- Fondly stays installed and default. `scripts/build` installs `bond` to `~/.local/bin`; an uninstaller and a desktop entry are still planned.
 
 ## License
 
