@@ -24,6 +24,52 @@ priv fn make_test_jpeg(dir: str, w: u32, h: u32) -> Option<str> needs { std.sys.
     .Some(path)
 }
 
+/// A one-frame `testsrc` PNG of `w` by `h` in `dir`, or `.None` when `ffmpeg` is missing or
+/// fails. Pictures are generated into a `TempDir`, never taken from the user's folders.
+priv fn make_test_png(dir: str, w: u32, h: u32) -> Option<str> needs { std.sys.Process } {
+    let path: str = std.path.join(dir, "shim-${w}x${h}.png")
+    let cmd: std.sys.Command = std.sys.command("ffmpeg")
+    std.sys.arg(mut cmd, "-y")
+    std.sys.arg(mut cmd, "-v")
+    std.sys.arg(mut cmd, "error")
+    std.sys.arg(mut cmd, "-f")
+    std.sys.arg(mut cmd, "lavfi")
+    std.sys.arg(mut cmd, "-i")
+    std.sys.arg(mut cmd, "testsrc=size=${w}x${h}")
+    std.sys.arg(mut cmd, "-frames:v")
+    std.sys.arg(mut cmd, "1")
+    std.sys.arg(mut cmd, path)
+    let _made: std.sys.Output = try { std.sys.Process.run(cmd)? } catch {
+        std.sys.IoError { .. } => return .None,
+        std.sys.Nonzero { .. } => return .None,
+    }
+    .Some(path)
+}
+
+/// A one-frame 16-bit RGBA `testsrc` PNG, or `.None` when ffmpeg is missing or fails. A 16-bit
+/// source makes the simplified API default to 2-byte channels unless the decode asks for 8-bit.
+priv fn make_test_png16(dir: str, w: u32, h: u32) -> Option<str> needs { std.sys.Process } {
+    let path: str = std.path.join(dir, "shim-${w}x${h}-16.png")
+    let cmd: std.sys.Command = std.sys.command("ffmpeg")
+    std.sys.arg(mut cmd, "-y")
+    std.sys.arg(mut cmd, "-v")
+    std.sys.arg(mut cmd, "error")
+    std.sys.arg(mut cmd, "-f")
+    std.sys.arg(mut cmd, "lavfi")
+    std.sys.arg(mut cmd, "-i")
+    std.sys.arg(mut cmd, "testsrc=size=${w}x${h}")
+    std.sys.arg(mut cmd, "-frames:v")
+    std.sys.arg(mut cmd, "1")
+    std.sys.arg(mut cmd, "-pix_fmt")
+    std.sys.arg(mut cmd, "rgba64be")
+    std.sys.arg(mut cmd, path)
+    let _made: std.sys.Output = try { std.sys.Process.run(cmd)? } catch {
+        std.sys.IoError { .. } => return .None,
+        std.sys.Nonzero { .. } => return .None,
+    }
+    .Some(path)
+}
+
 /// One attempt at a HEIF-family picture in `ext`'s container, or `.None` when ffmpeg refuses
 /// that container. The AV1 encoder writes the payload either way; only the muxer differs.
 priv fn make_test_heif_ext(dir: str, w: u32, h: u32, ext: str) -> Option<str> needs { std.sys.Process } {
@@ -113,6 +159,64 @@ test "jpeg_rgba_is_a_full_picture" {
         let (w, h): (u32, u32) = size ?? (0u32, 0u32)
         let buf: Vec<u8> = Vec.filled(w.to_u64() * h.to_u64() * 4u64, 0u8)
         assert jpeg_rgba(bytes.view_of(), 1u32, mut buf)
+        assert lit_bytes(buf.view_of()) > 0u64
+    }
+}
+
+test "png_info_reads_the_size" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, bondnative.BondSys } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("shim-png-info")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        assert shim_have_ffmpeg()
+        let png: Option<str> = make_test_png(root, 320u32, 240u32)
+        assert png.is_some()
+        let src: str = png ?? ""
+        let bytes: Vec<u8> = std.sys.Fs.read(src)?
+        let size: Option<(u32, u32)> = png_info(bytes.view_of())
+        assert size.is_some()
+        assert (size ?? (0u32, 0u32)) == (320u32, 240u32)
+    }
+}
+
+test "png_rgba_is_a_full_picture" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, bondnative.BondSys } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("shim-png-rgba")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        assert shim_have_ffmpeg()
+        let png: Option<str> = make_test_png(root, 320u32, 240u32)
+        assert png.is_some()
+        let src: str = png ?? ""
+        let bytes: Vec<u8> = std.sys.Fs.read(src)?
+        let size: Option<(u32, u32)> = png_info(bytes.view_of())
+        assert size.is_some()
+        let (w, h): (u32, u32) = size ?? (0u32, 0u32)
+        let buf: Vec<u8> = Vec.filled(w.to_u64() * h.to_u64() * 4u64, 0u8)
+        assert png_rgba(bytes.view_of(), mut buf)
+        assert lit_bytes(buf.view_of()) > 0u64
+        // A byte short is refused, which proves the decode really fills the whole picture.
+        let short: Vec<u8> = Vec.filled(buf.len() - 1u64, 0u8)
+        assert !png_rgba(bytes.view_of(), mut short)
+    }
+}
+
+test "png_rgba_reads_a_16_bit_picture_at_8_bit" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, bondnative.BondSys } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("shim-png-16")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        assert shim_have_ffmpeg()
+        let png: Option<str> = make_test_png16(root, 320u32, 240u32)
+        assert png.is_some()
+        let src: str = png ?? ""
+        let bytes: Vec<u8> = std.sys.Fs.read(src)?
+        let size: Option<(u32, u32)> = png_info(bytes.view_of())
+        assert size.is_some()
+        let (w, h): (u32, u32) = size ?? (0u32, 0u32)
+        // The buffer is exactly four bytes per pixel: a 16-bit decode would overrun it.
+        let buf: Vec<u8> = Vec.filled(w.to_u64() * h.to_u64() * 4u64, 0u8)
+        assert png_rgba(bytes.view_of(), mut buf)
         assert lit_bytes(buf.view_of()) > 0u64
     }
 }

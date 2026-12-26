@@ -7,6 +7,7 @@
 #include <stdint.h>
 #include <stdatomic.h>
 #include <string.h>
+#include <png.h>
 
 #include "bc7enc16.h"
 
@@ -160,6 +161,47 @@ int32_t bond_jpeg_rgba(const uint8_t *src, size_t n, uint32_t eighths, uint8_t *
                        BOND_TJPF_RGBA, BOND_TJFLAG_FASTDCT);
     tjDestroy(jpeg);
     return rc == 0 ? 0 : 5;
+}
+
+/* libpng 1.6's simplified reader: reads the header, or the whole picture as 8-bit RGBA. It
+ * applies the palette, gray, 16-bit and tRNS transforms itself, so one call fills the buffer
+ * the BC7 builder wants. The image struct must start at version and zero elsewhere. */
+static void bond_png_open(png_image *image) {
+    memset(image, 0, sizeof(*image));
+    image->version = PNG_IMAGE_VERSION;
+}
+
+int32_t bond_png_info(const uint8_t *src, size_t n, uint32_t *w, uint32_t *h) {
+    if (!src || !w || !h || n == 0u) return 2;
+    png_image image;
+    bond_png_open(&image);
+    if (!png_image_begin_read_from_memory(&image, src, n)) return 4;
+    *w = image.width;
+    *h = image.height;
+    png_image_free(&image);
+    return 0;
+}
+
+int32_t bond_png_rgba(const uint8_t *src, size_t n, uint8_t *out, size_t cap) {
+    if (!src || !out || n == 0u) return 2;
+    png_image image;
+    bond_png_open(&image);
+    if (!png_image_begin_read_from_memory(&image, src, n)) return 4;
+    /* The format is set after begin_read: that call fills in the source's own format (16-bit
+     * sources get the LINEAR flag), and finish_read would then write two bytes per channel into
+     * a four-byte-per-pixel buffer. */
+    image.format = PNG_FORMAT_RGBA;
+    if ((uint64_t)image.width * (uint64_t)image.height * 4u > (uint64_t)cap) {
+        png_image_free(&image);
+        return 3;
+    }
+    /* A zero stride means the rows are contiguous, which the caller's RGBA buffer is. */
+    if (!png_image_finish_read(&image, NULL, out, 0, NULL)) {
+        png_image_free(&image);
+        return 5;
+    }
+    png_image_free(&image);
+    return 0;
 }
 
 int32_t bond_heif_info(const uint8_t *src, size_t n, uint32_t stored_thumb, uint32_t *w, uint32_t *h) {

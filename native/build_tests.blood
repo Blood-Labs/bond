@@ -24,6 +24,28 @@ priv fn make_jpeg(dir: str, w: u32, h: u32) -> Option<str> needs { std.sys.Proce
     .Some(path)
 }
 
+/// A one-frame `testsrc2` PNG of `w` by `h` in `dir`, or `.None` when `ffmpeg` is missing or
+/// fails. Pictures are generated into a `TempDir`, never taken from the user's folders.
+priv fn make_png(dir: str, w: u32, h: u32) -> Option<str> needs { std.sys.Process } {
+    let path: str = std.path.join(dir, "testsrc-${w}x${h}.png")
+    let cmd: std.sys.Command = std.sys.command("ffmpeg")
+    std.sys.arg(mut cmd, "-y")
+    std.sys.arg(mut cmd, "-v")
+    std.sys.arg(mut cmd, "error")
+    std.sys.arg(mut cmd, "-f")
+    std.sys.arg(mut cmd, "lavfi")
+    std.sys.arg(mut cmd, "-i")
+    std.sys.arg(mut cmd, "testsrc2=size=${w}x${h}")
+    std.sys.arg(mut cmd, "-frames:v")
+    std.sys.arg(mut cmd, "1")
+    std.sys.arg(mut cmd, path)
+    let _made: std.sys.Output = try { std.sys.Process.run(cmd)? } catch {
+        std.sys.IoError { .. } => return .None,
+        std.sys.Nonzero { .. } => return .None,
+    }
+    .Some(path)
+}
+
 /// Whether `ffmpeg` runs here. A test that cannot make its picture fails on this line instead of
 /// skipping, because a skipped test proves nothing about the builder.
 priv fn have_ffmpeg() -> bool needs { std.sys.Process } {
@@ -149,6 +171,28 @@ test "builds_medium_and_sharp" {
         // The medium file holds the whole chain, and the sharp file only the 1024 and 2048 levels.
         assert shapes(held(m)) == shapes(bondcore.levels(3000u32, 2000u32, 512u32))
         assert shapes(held(l)) == "1024x682,2048x1365"
+    }
+}
+
+test "builds_from_a_png" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, bondnative.BondSys } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("png")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        assert have_ffmpeg()
+        let png: Option<str> = make_png(root, 640u32, 480u32)
+        assert png.is_some()
+        let src: str = png ?? ""
+        let (m_file, l_file): (str, str) = copy_paths(root)
+        let st: std.sys.Stat = std.sys.Fs.stat(src)?
+        build_copies(src, m_file, .Some(l_file.clone()))
+        let m: bondcore.CopyHeader = header_of(m_file) ?? no_header()
+        assert m.width == 512u32
+        assert m.height == 384u32
+        assert m.size == st.len
+        assert m.date == st.modified.ns
+        // 640 px long edge has no level at or above 1024, so no sharp file is written.
+        assert header_of(l_file).is_none()
     }
 }
 

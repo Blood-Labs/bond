@@ -132,7 +132,7 @@ priv fn chain_of(w: u32, h: u32, edge: u32, min_edge: u32) -> Vec<bondcore.Level
 /// Reads `src` once and writes the `.bm` medium copies to `m_file` and the `.bl` sharp copies to
 /// `l_file`.
 ///
-/// A source that is neither a readable JPEG nor a readable HEIC, or whose pixels do not decode,
+/// A source that is not a readable JPEG, PNG or HEIC, or whose pixels do not decode,
 /// writes nothing at all. `l_file` is left absent when the source holds no sharp level (a long
 /// edge of at most 512 px, where the `.bm` already ends), and every other failure also leaves no
 /// file behind rather than a half-written one: both chains are encoded before either file is
@@ -148,8 +148,15 @@ pub fn build_copies(src: str, m_file: str, l_file: Option<str>) needs { std.sys.
         std.sys.IoError { .. } => return,
     }
     let jpeg: Option<(u32, u32)> = jpeg_info(bytes.view_of())
-    let heic: bool = jpeg.is_none()
-    let decoded: Option<(u32, u32)> = if heic { heif_info(bytes.view_of(), 0u32) } else { jpeg }
+    let png: Option<(u32, u32)> = if jpeg.is_none() { png_info(bytes.view_of()) } else { Option<(u32, u32)>.None }
+    let heic: bool = jpeg.is_none() && png.is_none()
+    let decoded: Option<(u32, u32)> = if jpeg.is_some() {
+        jpeg
+    } else if png.is_some() {
+        png
+    } else {
+        heif_info(bytes.view_of(), 0u32)
+    }
     let (w, h): (u32, u32) = match decoded {
         .Some(size) => size,
         .None => return,
@@ -160,8 +167,10 @@ pub fn build_copies(src: str, m_file: str, l_file: Option<str>) needs { std.sys.
     let rgba: Vec<u8> = Vec.filled(w.to_u64() * h.to_u64() * PIXEL_BYTES, 0u8)
     let ok: bool = if heic {
         heif_rgba(bytes.view_of(), 0u32, 1u32, mut rgba)
-    } else {
+    } else if jpeg.is_some() {
         jpeg_rgba(bytes.view_of(), 1u32, mut rgba)
+    } else {
+        png_rgba(bytes.view_of(), mut rgba)
     }
     if !ok {
         return

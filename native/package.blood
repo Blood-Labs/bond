@@ -14,7 +14,7 @@ Package {
             // definition, so only an optimising compiler inlines it and the unoptimised link
             // drops bond_bc7.
             c_flags: ["-DBOND_X11=1", "-O2"]
-            libs: ["turbojpeg", "heif", "m", "X11"]
+            libs: ["turbojpeg", "heif", "png", "m", "X11"]
         }
     }
 }
