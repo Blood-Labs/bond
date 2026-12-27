@@ -465,5 +465,10 @@ No command in this plan has run yet in `bond`, because the folder is empty. The 
       toward `+` zooms in, and it draws a tick plus the picture count at every stop. Details:
       `plans/png-and-drag.md`,
       `docs/postmortem/2026-12-26-png-16bit-and-xdnd-version.md`.
+    - [x] Ctrl marks on Linux (2026-12-26): `app/grid.blood` `ctrl_held` folds the host's Cmd-bit
+      Ctrl for tile presses and the drag box, and `app/app.blood`'s raw press uses it, so Ctrl+click
+      marks and dragging a marked tile carries every marked file. `PASS app/grid.blood 17 tests`,
+      `PASS app/app.blood 12 tests`; two URIs on a cooperative target, two files in a real Chrome.
+      Details: `docs/postmortem/2026-12-26-ctrl-mark-on-linux.md`.
 - [ ] 7 `install`
 - [ ] Verification 1-8, evidence recorded here

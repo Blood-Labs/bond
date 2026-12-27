@@ -942,7 +942,7 @@ fn window_loop(mut state: bondcore.State, mut work: Loader, store: Store, mut sh
                     last_down_ms = now_ms
                     last_down_at = (hx, hy)
                     press_at = .Some((hx, hy))
-                    press_ctrl = mods.ctrl
+                    press_ctrl = ctrl_held(mods)
                     press_shift = mods.shift
                     press_opt = mods.opt
                     press_clicks = if soon && near { 2u8 } else { 1u8 }

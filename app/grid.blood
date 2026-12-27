@@ -258,12 +258,18 @@ pub fn shrink_pane(pane: bondcore.Pane) -> bondcore.Pane {
     }
 }
 
+/// Whether the pointer holds Ctrl. Linux and Windows report Ctrl as the Cmd bit, the same fold
+/// `key_press` makes for keys, so a grid press sees this window's Ctrl in either bit.
+pub fn ctrl_held(mods: ui.Mods) -> bool {
+    mods.cmd || mods.ctrl
+}
+
 /// What a press with `mods` on tile `index` means, as Fondly's `press_action`: extend from the
 /// anchor with Shift, toggle the mark with Ctrl or Opt, and otherwise select.
 pub fn press_action(mods: ui.Mods, index: u64) -> bondcore.Action {
     if mods.shift {
         .MarkTo(index)
-    } else if mods.ctrl || mods.opt {
+    } else if ctrl_held(mods) || mods.opt {
         .ToggleMark(index)
     } else {
         .Select(index)
@@ -997,7 +1003,7 @@ priv fn grid_press(geo: bondcore.Geo, move e: ui.InputEvent) -> ui.Reply<bondcor
     let at: (f32, f32) = (e.x - GRID_GAP, e.y - GRID_GAP)
     match e.kind {
         .Down { button, .. } => match button {
-            .Left => ui.Reply.Send(.DragBoxBegin(at, e.mods.ctrl || e.mods.opt, geo)),
+            .Left => ui.Reply.Send(.DragBoxBegin(at, ctrl_held(e.mods) || e.mods.opt, geo)),
             _ => ui.Reply.Pass,
         },
         .Move => ui.Reply.Send(.DragBoxTo(at)),

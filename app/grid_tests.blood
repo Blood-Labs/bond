@@ -158,6 +158,9 @@ test "presses_mark_by_modifier" {
     assert gt_sent(tile_press(4u64, move shift)) == .Some(.MarkTo(4u64))
     let ctrl: ui.InputEvent = gt_press(ui.Mods { ctrl: true }, 1u32, 40.0, 40.0, rect)
     assert gt_sent(tile_press(4u64, move ctrl)) == .Some(.ToggleMark(4u64))
+    // Linux and Windows report a pointer Ctrl as the Cmd bit, so it must toggle the mark too.
+    let cmd: ui.InputEvent = gt_press(ui.Mods { cmd: true }, 1u32, 40.0, 40.0, rect)
+    assert gt_sent(tile_press(4u64, move cmd)) == .Some(.ToggleMark(4u64))
     let opt: ui.InputEvent = gt_press(ui.Mods { opt: true }, 1u32, 40.0, 40.0, rect)
     assert gt_sent(tile_press(4u64, move opt)) == .Some(.ToggleMark(4u64))
     let plain: ui.InputEvent = gt_press(ui.Mods {}, 1u32, 40.0, 40.0, rect)
@@ -165,6 +168,22 @@ test "presses_mark_by_modifier" {
     // A second click in the same press opens the tile.
     let again: ui.InputEvent = gt_press(ui.Mods {}, 2u32, 40.0, 40.0, rect)
     assert gt_sent(tile_press(4u64, move again)) == .Some(.Open)
+}
+
+test "a_ctrl_drag_box_adds_to_the_marks" {
+    let geo: bondcore.Geo = bondcore.Geo { cols: 4u64, size: (160.0, 180.0), gap: GRID_GAP, rows: false }
+    let rect: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 812.0, h: 500.0 }
+    // Linux reports a pointer Ctrl as the Cmd bit, so a Ctrl drag box extends the marks.
+    let cmd: ui.InputEvent = gt_press(ui.Mods { cmd: true }, 1u32, 40.0, 40.0, rect)
+    match grid_press(geo, move cmd) {
+        .Send(.DragBoxBegin(_, add, _)) => assert add,
+        _ => assert false,
+    }
+    let plain: ui.InputEvent = gt_press(ui.Mods {}, 1u32, 40.0, 40.0, rect)
+    match grid_press(geo, move plain) {
+        .Send(.DragBoxBegin(_, add, _)) => assert !add,
+        _ => assert false,
+    }
 }
 
 test "the_menu_opens_where_the_tile_was_pressed" {
