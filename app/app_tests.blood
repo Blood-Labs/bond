@@ -216,3 +216,14 @@ test "a_photo_opens_in_its_folder_in_the_viewer" {
         assert opened.entries[opened.selected].path == photo
     }
 }
+
+test "window_points_reads_the_backing_pixels" {
+    assert window_points(1920u32, 1080u32, 1.0) == .Some((1920.0, 1080.0))
+    let scaled: Option<(f32, f32)> = window_points(3840u32, 2160u32, 1.40625)
+    assert scaled.is_some()
+    let (w, h): (f32, f32) = scaled ?? (0.0, 0.0)
+    assert std.f32.abs(w - 3840.0 / 1.40625) < 0.01
+    assert std.f32.abs(h - 2160.0 / 1.40625) < 0.01
+    assert window_points(0u32, 0u32, 1.0).is_none()
+    assert window_points(1920u32, 1080u32, 0.0).is_none()
+}

@@ -14,15 +14,11 @@ pub const GRID_GAP: f32 = 12.0
 pub const GRID_NAME_H: f32 = 20.0
 /// The top bar's height, from Fondly's `theme::TOP_BAR_H`.
 pub const GRID_TOP_BAR_H: f32 = 44.0
-/// The zoom slider's track width and thumb diameter, in points. The track is a ruler: a tick and
-/// its picture count sit at each column stop.
+/// The zoom slider's track width and thumb diameter, in points. The thumb snaps to the ten
+/// column stops; no numbers or ticks are drawn.
 pub const SLIDER_W: f32 = 120.0
 priv const SLIDER_TRACK_H: f32 = 4.0
 priv const THUMB: f32 = 10.0
-/// The ruler's tick height, number row height and label width, in points.
-priv const RULER_TICK_H: f32 = 5.0
-priv const RULER_NUM_H: f32 = 12.0
-priv const RULER_LABEL_W: f32 = 12.0
 /// The slider snaps to this many columns, from 1 tile across to 10 tiles across.
 pub const SLIDER_MAX_COLS: u64 = 10u64
 /// The smallest cell the slider may pick while it reaches ten columns.
@@ -294,9 +290,6 @@ priv struct GridStyles {
     bar_accent: ui.StyleId,
     track: ui.StyleId,
     thumb: ui.StyleId,
-    ruler_tick: ui.StyleId,
-    ruler_num: ui.StyleId,
-    ruler_num_on: ui.StyleId,
     drag_box: ui.StyleId,
     pane: ui.StyleId,
 }
@@ -365,17 +358,6 @@ priv fn grid_styles(mut v: ui.View<bondcore.Action>) -> GridStyles {
         thumb: v.style(ui.Style {
             bg: .Some(gr_accent()),
             radius: THUMB * 0.5,
-        }),
-        ruler_tick: v.style(ui.Style {
-            bg: .Some(ui.Color.with_alpha(gr_muted(), 0.7)),
-        }),
-        ruler_num: v.style(ui.Style {
-            color: .Some(gr_muted()),
-            font: ui.Font.sized(9.0, ui.FACE_REGULAR),
-        }),
-        ruler_num_on: v.style(ui.Style {
-            color: .Some(gr_accent()),
-            font: ui.Font.sized(9.0, ui.FACE_MEDIUM),
         }),
         drag_box: v.style(ui.Style {
             border_w: 1.0,
@@ -575,12 +557,6 @@ priv fn zoom_slider(s: bondcore.State, st: GridStyles, mut v: ui.View<bondcore.A
     let track_top: f32 = (bar_inner_h() - SLIDER_TRACK_H) * 0.5
     let thumb_top: f32 = (bar_inner_h() - THUMB) * 0.5
     let thumb_x: f32 = frac * (SLIDER_W - THUMB)
-    let now_cols: u64 = match snap {
-        .Some(cols) => cols,
-        .None => slider_cols(frac),
-    }
-    let tick_top: f32 = track_top + SLIDER_TRACK_H + 2.0
-    let num_top: f32 = tick_top + RULER_TICK_H + 1.0
     v.stack("zoom-slider", ui.Box {
         w: .Fixed { pt: SLIDER_W },
         h: .Fill,
@@ -596,57 +572,6 @@ priv fn zoom_slider(s: bondcore.State, st: GridStyles, mut v: ui.View<bondcore.A
                 w: .Fill,
                 h: .Fixed { pt: SLIDER_TRACK_H },
                 style: st.track,
-            })
-        })
-        // The ruler: one tick and its picture count at every column stop the slider picks.
-        v.col("slider-ticks-layer", ui.Box {
-            w: .Fill,
-            h: .Fill,
-            gap: 0.0,
-        }, |mut v| {
-            v.spacer("slider-ticks-gap", .Fill, .Fixed { pt: tick_top })
-            v.row("slider-ticks-row", ui.Box {
-                w: .Fill,
-                h: .Fixed { pt: RULER_TICK_H },
-            }, |mut v| {
-                let prev: f32 = 0.0
-                for i in 0..SLIDER_MAX_COLS {
-                    let at: f32 = RULER_LABEL_W * 0.5 + i.to_f32() / (SLIDER_MAX_COLS - 1u64).to_f32() * (SLIDER_W - RULER_LABEL_W)
-                    v.spacer("slider-tick-gap-${i}", .Fixed { pt: std.f32.max(at - 0.5 - prev, 0.0) }, .Fill)
-                    v.rect("slider-tick-${i}", ui.Box {
-                        w: .Fixed { pt: 1.0 },
-                        h: .Fixed { pt: RULER_TICK_H },
-                        style: st.ruler_tick,
-                    })
-                    prev = at + 0.5
-                }
-            })
-        })
-        v.col("slider-nums-layer", ui.Box {
-            w: .Fill,
-            h: .Fill,
-            gap: 0.0,
-        }, |mut v| {
-            v.spacer("slider-nums-gap", .Fill, .Fixed { pt: num_top })
-            v.row("slider-nums-row", ui.Box {
-                w: .Fill,
-                h: .Fixed { pt: RULER_NUM_H },
-            }, |mut v| {
-                let prev: f32 = 0.0
-                for i in 0..SLIDER_MAX_COLS {
-                    let cols: u64 = SLIDER_MAX_COLS - i
-                    let at: f32 = RULER_LABEL_W * 0.5 + i.to_f32() / (SLIDER_MAX_COLS - 1u64).to_f32() * (SLIDER_W - RULER_LABEL_W)
-                    v.spacer("slider-num-gap-${i}", .Fixed { pt: std.f32.max(at - RULER_LABEL_W * 0.5 - prev, 0.0) }, .Fill)
-                    v.col("slider-num-cell-${i}", ui.Box {
-                        w: .Fixed { pt: RULER_LABEL_W },
-                        h: .Fill,
-                        align: .Center,
-                        justify: .Center,
-                    }, |mut v| {
-                        v.text("slider-num-${i}", "${cols}", if cols == now_cols { st.ruler_num_on } else { st.ruler_num })
-                    })
-                    prev = at + RULER_LABEL_W * 0.5
-                }
             })
         })
         v.col("slider-thumb-layer", ui.Box {
@@ -717,7 +642,7 @@ priv fn top_bar(s: bondcore.State, st: GridStyles, mut v: ui.View<bondcore.Actio
             bar_button(mut v, st, "up", "Up", st.bar_text, .Parent)
             path_crumbs(s, st, mut v)
             // The status bar under the grid already counts the folder, so the bar spends that room
-            // on the ruler instead.
+            // on the zoom slider and its +/- buttons.
             v.spacer("bar-fill", .Fill, .Fill)
             bar_toggle(mut v, st, "toggle-folders", "Folders", s.show_folders, .ToggleFolders)
             bar_button(mut v, st, "new-file", "New file", st.bar_text, .AskNew(.File))

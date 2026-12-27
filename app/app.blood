@@ -501,20 +501,34 @@ pub fn app_view(s: bondcore.State, p: Pool, mut v: ui.View<bondcore.Action>) nee
 /// Copies the window's own size and desktop scale into the state, so the layout, the tiles and
 /// the viewer's requests use the points the window really has. The scale is the host's
 /// `Xft.dpi` reading; a host that reports no display keeps 1.0.
-fn window_geometry(mut s: bondcore.State, sh: ui.Window) -> bool needs { ui.WindowHost } {
+/// The window's size in points from its backing pixels, or `.None` before a size is known.
+pub fn window_points(px_w: u32, px_h: u32, scale: f32) -> Option<(f32, f32)> {
+    if px_w == 0u32 || px_h == 0u32 || scale <= 0.0 {
+        return .None
+    }
+    .Some((px_w.to_f32() / scale, px_h.to_f32() / scale))
+}
+
+fn window_geometry(mut s: bondcore.State, sh: ui.Window) -> bool needs { ui.WindowHost, bondnative.BondSys } {
     let moved: bool = false
     let scale: f32 = match ui.Window.window_display(sh) {
         .Some(display) => if display.scale > 0.0 { display.scale } else { 1.0 },
         .None => 1.0,
     }
-    let px: ui.PixelSize = ui.Window.pixel_size(sh)
-    if px.w > 0u32 && px.h > 0u32 {
-        let w: f32 = px.w.to_f32() / scale
-        let h: f32 = px.h.to_f32() / scale
-        if std.f32.abs(s.win.0 - w) > 0.5 || std.f32.abs(s.win.1 - h) > 0.5 {
+    // `Window.pixel_size` answers 0x0 for a live window; the X11 client size is the real one.
+    let pixels: (u32, u32) = match bondnative.x11_size(ui.Window.x11_id(sh)) {
+        .Some((w, h)) => (w, h),
+        .None => {
+            let px: ui.PixelSize = ui.Window.pixel_size(sh)
+            (px.w, px.h)
+        },
+    }
+    match window_points(pixels.0, pixels.1, scale) {
+        .Some((w, h)) => if std.f32.abs(s.win.0 - w) > 0.5 || std.f32.abs(s.win.1 - h) > 0.5 {
             s.win = (w, h)
             moved = true
-        }
+        },
+        .None => (),
     }
     if std.f32.abs(s.scale - scale) > 0.0001 {
         s.scale = scale
