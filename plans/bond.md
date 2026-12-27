@@ -461,7 +461,9 @@ No command in this plan has run yet in `bond`, because the folder is empty. The 
       implicit grab, and sends `version << 24` in `XdndEnter`. `PASS host drag`; real Chrome
       received two dragged files. Text and HTML files now get a FreeType-rendered text preview
       through the same BC7 chain (`core/fsmodel.blood` `is_text_name`, `native/build.blood`
-      `build_text`). Details: `plans/png-and-drag.md`,
+      `build_text`). The zoom slider now runs 10 tiles across on the left to 1 on the right, so
+      toward `+` zooms in, and it draws a tick plus the picture count at every stop. Details:
+      `plans/png-and-drag.md`,
       `docs/postmortem/2026-12-26-png-16bit-and-xdnd-version.md`.
 - [ ] 7 `install`
 - [ ] Verification 1-8, evidence recorded here

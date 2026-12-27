@@ -136,9 +136,20 @@ test "slider_cell_sizes_round_trip_their_column_count" {
 }
 
 test "the_slider_fraction_matches_the_columns" {
-    assert slider_frac(812.0, cell_for_cols(812.0, 4u64)) == 3.0 / 9.0
-    // A one-column grid sits at the far left.
-    assert slider_frac(812.0, 812.0) == 0.0
+    // The track runs from 10 tiles across at the left to one tile across at the right.
+    assert slider_frac(812.0, cell_for_cols(812.0, 4u64)) == 6.0 / 9.0
+    // A one-column grid sits at the far right.
+    assert slider_frac(812.0, 812.0) == 1.0
+    assert slider_frac_of(1u64) == 1.0
+    assert slider_frac_of(10u64) == 0.0
+}
+
+test "slider_right_zooms_in" {
+    assert slider_cols(0.0) == 10u64
+    assert slider_cols(1.0) == 1u64
+    for cols in 1u64..=10u64 {
+        assert slider_cols(slider_frac_of(cols)) == cols
+    }
 }
 
 test "presses_mark_by_modifier" {
