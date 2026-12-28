@@ -30,7 +30,7 @@
              free(g_x11_clip[i].pend);
              free(g_x11_clip[i].read_buf);
              memset(&g_x11_clip[i], 0, sizeof(g_x11_clip[i]));
-@@ -353,6 +362,24 @@
+@@ -378,6 +387,24 @@
                  notify.property = prop;
              }
          }
@@ -55,10 +55,12 @@
      }
      xcb_send_event(s->xcb, 0, sr->requestor, XCB_EVENT_MASK_NO_EVENT, (const char *)&notify);
      xcb_flush(s->xcb);
-@@ -365,6 +392,391 @@
+@@ -388,6 +415,391 @@
+     xcb_atom_t a = r ? r->atom : XCB_ATOM_NONE;
+     free(r);
      return a;
- }
- 
++}
++
 +// --- XDND drag out ---
 +//
 +// A drag source: while the pointer is over a window that accepts drops (`XdndAware`), offer the
@@ -442,14 +444,12 @@
 +    cs->drag_buf = NULL;
 +    cs->drag_len = 0u;
 +    return ok;
-+}
-+
+ }
+ 
  static void x11_set_identity(LinuxShell *s) {
-     // EWMH §5.13 requires WM_CLIENT_MACHINE (no trailing NUL) whenever _NET_WM_PID is published.
-     char host[256];
-@@ -1249,6 +1661,9 @@
-                 cs->buf = NULL;
+@@ -1596,6 +2008,9 @@
                  cs->len = 0u;
+                 pthread_mutex_unlock(&g_x11_clip_mu);
                  x11_clip_clear_pend(cs);
 +            } else if (cs && cs->atom_drag_selection != XCB_ATOM_NONE && sc->selection == cs->atom_drag_selection) {
 +                // Another window took the drag selection: this drag can serve nothing more.
@@ -459,7 +459,7 @@
              x11_clip_handle_request(s, cs, (const xcb_selection_request_event_t *)ev);
 --- a/pkg/ui/linux/shell_linux.c
 +++ b/pkg/ui/linux/shell_linux.c
-@@ -1821,6 +1821,14 @@
+@@ -2110,6 +2110,14 @@
      return 0u;
  }
  
@@ -474,7 +474,7 @@
  static int cmp_u64(const void *a, const void *b) {
      uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
      return (x > y) - (x < y);
-@@ -2231,6 +2239,9 @@
+@@ -2562,6 +2570,9 @@
  uint64_t blood_ui_window_display(uint64_t host, UiDisplayMetrics *out, uint64_t out_cap) {
      return blood_linux_window_display(host, out, out_cap);
  }
@@ -484,7 +484,7 @@
  
  uint64_t blood_ui_set_ui_scale(uint64_t host, uint64_t scale_milli) {
      BORROW_SHELL(s, host);
-@@ -2554,6 +2565,12 @@
+@@ -2879,6 +2890,12 @@
      return 0;
  }
  
@@ -497,7 +497,7 @@
  uint64_t blood_linux_close(uint64_t host) {
      if (host != 0) errno = ENOSYS;
      return 0;
-@@ -2651,6 +2668,9 @@
+@@ -2978,6 +2995,9 @@
  uint64_t blood_ui_window_display(uint64_t host, UiDisplayMetrics *out, uint64_t out_cap) {
      return blood_linux_window_display(host, out, out_cap);
  }
@@ -515,11 +515,11 @@
  UI_LINUX_INTERNAL void     x11_set_title(LinuxShell *s);
 +UI_LINUX_INTERNAL bool     x11_drag_files(LinuxShell *s, const uint8_t *paths, uint64_t len);
  UI_LINUX_INTERNAL uint64_t x11_set_cursor(LinuxShell *s, uint32_t kind);
+ UI_LINUX_INTERNAL uint64_t fill_x11_display(LinuxShell *s, bool at_pointer, UiDisplayMetrics *out);
  
- #endif // UI_LINUX_HAS_SHELL
 --- a/pkg/ui/host/abi.blood
 +++ b/pkg/ui/host/abi.blood
-@@ -516,6 +516,11 @@
+@@ -527,6 +527,11 @@
      /// values in `0..=65535`. Returns `1` on success, or `0` on an invalid/closed host, rejected
      /// slot/syntax/limit, or when unsupported (e.g. Linux/Windows).
      fn font_features(host: u64, face: u64, features: [u8]) -> u64 = "blood_ui_font_features"
@@ -533,7 +533,7 @@
  /// Raw native-pointer binding for `Window.bind_external`. Kept separate from `WindowHost`
 --- a/pkg/ui/window/shell.blood
 +++ b/pkg/ui/window/shell.blood
-@@ -976,6 +976,20 @@
+@@ -897,6 +897,20 @@
      ui.WindowHost.screenshot(sh.core.host_handle(), pb.view_of()) == 1u64
  }
  

@@ -16,10 +16,8 @@ bvid_repo=${BVID_REPO:-/home/kevin/coding/blood/bvid}
 apply_patches() {
   shopt -s nullglob
   for p in patches/ui/*.patch; do
-    # GNU patch tolerates the line drift upstream 0.0.26 introduced; only real context
-    # conflicts fail, and every added or removed line still has to match exactly.
-    if patch -p1 -F3 -R --dry-run --no-backup-if-mismatch <"$p" >/dev/null 2>&1; then continue; fi
-    patch -p1 -F3 --no-backup-if-mismatch <"$p" || { echo "error: $p did not apply" >&2; exit 1; }
+    if git apply --check --reverse "$p" >/dev/null 2>&1; then continue; fi
+    git apply "$p" || { echo "error: $p did not apply" >&2; exit 1; }
   done
 }
 
