@@ -6,6 +6,8 @@ set -euo pipefail
 case "${1:-}" in -h|--help) echo "usage: scripts/vendor   (makes pkg/ if it is missing or from another version)"; exit 0 ;; '') ;; *) echo "error: unknown option $1" >&2; exit 2 ;; esac
 cd "$(dirname "$0")/.."
 want=v0.0.22
+# Recopy pristine sources when an already applied patch changes.
+patches=$(sha256sum patches/ui/*.patch)
 # bvid's native player, pinned. BVID_REPO lets a checkout elsewhere be used; the commit is fixed.
 # `711b45f` is the first copy with `Screen.resize`/`hide`/`show` and `Event.Restart`.
 bvid=711b45f10cbf33be3ffde7254d955a0878563427
@@ -19,7 +21,7 @@ apply_patches() {
   done
 }
 
-if [ "$(cat pkg/.version 2>/dev/null)" = "$want" ] && [ -d pkg/ui ] \
+if [ "$(cat pkg/.patches 2>/dev/null)" = "$patches" ] && [ "$(cat pkg/.version 2>/dev/null)" = "$want" ] && [ -d pkg/ui ] \
    && [ "$(cat pkg/bvnative/.bvid 2>/dev/null)" = "$bvid" ]; then
   apply_patches
   exit 0
@@ -36,3 +38,4 @@ git -C "$bvid_repo" archive "$bvid" native | tar x -C pkg.new/bvnative --strip-c
 echo "$bvid" > pkg.new/bvnative/.bvid
 rm -rf pkg; mv pkg.new pkg
 apply_patches
+printf '%s\n' "$patches" > pkg/.patches

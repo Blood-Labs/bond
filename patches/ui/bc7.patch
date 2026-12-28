@@ -19,13 +19,14 @@
  
  // One uploaded image: its texture and the bind group image_fs reads it through. Releasing them
  // while a submitted frame still reads them is safe: wgpu keeps a resource alive for its work.
-@@ -59,8 +65,23 @@
+@@ -59,8 +65,24 @@
      WGPUTexture     tex;
      WGPUTextureView view;
      WGPUBindGroup   group;
 +    // The BC7 page and layer this image reads, or page -1 for a plain RGBA texture it owns.
 +    int32_t         page;
 +    uint32_t        layer;
++    float           u, v;
  } Image;
  
 +// A page of BC7 layers: one square array texture at `edge`, its mip chain, and which layers an
@@ -265,7 +266,7 @@
 +    if (layer == page->layers) return 0;
 +    bool failed = false;
 +    push_scopes(g);
-+    Image im = { .page = pi, .layer = layer };
++    Image im = { .page = pi, .layer = layer, .u = (float)w / edge, .v = (float)h / edge };
 +    WGPUTextureViewDescriptor vd = WGPU_TEXTURE_VIEW_DESCRIPTOR_INIT;
 +    vd.format = WGPUTextureFormat_BC7RGBAUnormSrgb;
 +    vd.dimension = WGPUTextureViewDimension_2D;
@@ -291,7 +292,21 @@
  }
  
  // Draws 'count' image instances from 'first', one draw per run of instances naming the same image;
-@@ -1937,7 +2142,8 @@
+@@ -1285,6 +1491,13 @@
+     ui_partition_images_banded(images, image_count, fb_cn, g->imgs, MAX_IMAGE_INSTS,
+         &base_i, &base_i_max, prim_base_mask, &ov_i, &ov_i_max, prim_ov_mask);
+     uint32_t in_n = base_i + ov_i;
++    for (uint32_t i = 0; i < in_n; i++) {
++        uint32_t slot = image_index(g->imgs[i].image);
++        if (slot == UINT32_MAX) continue;
++        const Image *im = &g->images[slot];
++        if (im->page >= 0)
++            g->imgs[i].uv *= (blood_f32x4){ im->u, im->v, im->u, im->v };
++    }
+     ui_band_mask_or(base_mask, prim_base_mask);
+     ui_band_mask_or(ov_mask, prim_ov_mask);
+     if (base_i_max > base_max_band) base_max_band = base_i_max;
+@@ -1937,7 +2150,8 @@
      // The swapchain is the device's and the queue's: unconfigure it before either is released, or
      // wgpu destroys a surface that still points at them.
      if (g->surface && g->surface_configured) wgpuSurfaceUnconfigure(g->surface);
@@ -370,7 +385,7 @@
  }
 --- a/pkg/ui/linux/shaders.wgsl.inc
 +++ b/pkg/ui/linux/shaders.wgsl.inc
-@@ -784,7 +784,17 @@
+@@ -784,7 +784,19 @@
      } else if (clipped(m.clip, in.pt)) {
          discard;
      }
@@ -380,11 +395,13 @@
 +    let base = vec2<f32>(textureDimensions(image_tex, 0));
 +    let foot = max(length(dpdx(in.uv) * base), length(dpdy(in.uv) * base));
 +    let top = f32(textureNumLevels(image_tex) - 1u);
-+    let level = clamp(ceil(log2(max(foot, 1.0))), 0.0, top);
++    let level = clamp(floor(log2(max(foot, 1.0))), 0.0, top);
 +    let dims = vec2<f32>(textureDimensions(image_tex, i32(level)));
 +    // Plain single-level pictures keep their old exact uv; only mipmapped copies inset.
 +    let inset = select(vec2<f32>(0.0), 0.5 / dims, top > 0.0);
-+    let uv = clamp(in.uv, m.uv.xy + inset, m.uv.zw - inset);
++    // Odd dimensions halve down. Keep even a one-texel strip inside its last valid pixel.
++    let hi = select(m.uv.zw, floor(m.uv.zw * dims) / dims, top > 0.0);
++    let uv = clamp(in.uv, m.uv.xy + inset, max(m.uv.xy + inset, hi - inset));
 +    let c = textureSampleLevel(image_tex, image_samp, uv, level);
      let out_col = vec4<f32>(c.rgb * c.a, c.a) * f16x4(m.tint) * clip_cov;
      if (out_col.a <= 0.0005) { discard; }

@@ -419,6 +419,13 @@ test "page_chain_starts_at_four_pixels" {
         let end: u64 = page.data.len()
         assert std.bytes.eq(page.data.slice(end - 16u64, end).view_of(), raw.slice(last, last + 16u64).view_of())
         assert end == loader_page_bytes(512u32)
+        // A rectangular image occupies the top left. Each row keeps its original block order.
+        let base: u64 = end - 512u64 * 512u64
+        for row in 0..60u64 {
+            let source: u64 = loader_block_at(raw.view_of(), levels.view_of(), at_top, row, 0u64)
+            let dest: u64 = base + row * 128u64 * 16u64
+            assert std.bytes.eq(page.data.slice(dest, dest + 1280u64).view_of(), raw.slice(source, source + 1280u64).view_of())
+        }
     }
 }
 

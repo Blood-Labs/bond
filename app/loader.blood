@@ -244,10 +244,8 @@ priv fn read_copy(key: str, path: str, c: bondcore.Class, edge: u32) -> PoolRead
 /// mip chain, levels 4 px up to the class edge, smallest level first, every level `edge`² worth
 /// of blocks. Empty when the file is missing, foreign or short, as `read_copy` answers.
 ///
-/// The page holds square mipmapped pages while a copy file stores the picture's own levels, so
-/// this lays each level's blocks across the square page level here. A photo whose aspect is not
-/// square fills the page the way a tile fills its cell: `grid-chrome` and `viewer-full` take the
-/// aspect from the level size `w`/`h`.
+/// Keep the picture at the top left and pad with edge blocks. Stretching compressed blocks
+/// repeats four-pixel strips inside the image. The host scales UVs to the occupied rectangle.
 priv fn read_page(key: str, path: str, c: bondcore.Class) -> PoolReady needs { std.sys.Fs } {
     let edge: u32 = class_edge(c)
     if edge < 4u32 { return empty_ready(key, c) }
@@ -265,6 +263,9 @@ priv fn read_page(key: str, path: str, c: bondcore.Class) -> PoolReady needs { s
     let top: u64 = shown_level(layout.levels.view_of(), edge)
     let top_w: u32 = layout.levels[top].w
     let top_h: u32 = layout.levels[top].h
+    // Bounds inside the square page: a sharp level can be larger than its page edge (a single
+    // 1600 px level shown by K1, whose page is 1024), and the C side refuses `w > edge`.
+    let (bound_w, bound_h): (u32, u32) = bondcore.fit(top_w, top_h, edge)
     let top_span: u32 = level_span(layout.levels[top])
     let mips: u32 = 1u32
     let dim: u32 = 4u32
@@ -300,12 +301,16 @@ priv fn read_page(key: str, path: str, c: bondcore.Class) -> PoolReady needs { s
         let blocks: u32 = page_dim / 4u32
         let cols: u32 = (level.w + 3u32) / 4u32
         let rows: u32 = (level.h + 3u32) / 4u32
+        // Sharp files may lack a small mip. Only subsample blocks when the source exceeds it.
+        let shift: u32 = mips - 1u32 - i
+        let used_cols: u32 = (std.num.max(1u32, bound_w >> shift) + 3u32) / 4u32
+        let used_rows: u32 = (std.num.max(1u32, bound_h >> shift) + 3u32) / 4u32
         let src: u64 = layout.starts[at] - low
         let src_row: u64 = cols.to_u64() * 16u64
         for r in 0..blocks {
-            let from_row: u32 = r * rows / blocks
+            let from_row: u32 = std.num.min(r, used_rows - 1u32) * rows / used_rows
             for col in 0..blocks {
-                let from_col: u32 = col * cols / blocks
+                let from_col: u32 = std.num.min(col, used_cols - 1u32) * cols / used_cols
                 let first: u64 = src + from_row.to_u64() * src_row + from_col.to_u64() * 16u64
                 let last: u64 = first + 16u64
                 if last <= all.len {
@@ -316,9 +321,6 @@ priv fn read_page(key: str, path: str, c: bondcore.Class) -> PoolReady needs { s
     }
     // A page level the body could not fill would make the GPU read a short chain: refuse it.
     if out.len() != page_bytes(edge) { return empty_ready(key, c) }
-    // Bounds inside the square page: a sharp level can be larger than its page edge (a single
-    // 1600 px level shown by K1, whose page is 1024), and the C side refuses `w > edge`.
-    let (bound_w, bound_h): (u32, u32) = bondcore.fit(top_w, top_h, edge)
     PoolReady { key: key.clone(), class: c, w: bound_w, h: bound_h, data: std.bytes.Bytes.into_vec(move out) }
 }
 

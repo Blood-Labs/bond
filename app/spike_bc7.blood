@@ -117,6 +117,7 @@ fn draw_alt(s: Spike, mut v: ui.View<Msg>) {
     v.col("alt", ui.Box { h: .Fill, w: .Fill, style: st }) { mut v =>
         v.col("inner", ui.Box { h: .Hug, w: .Hug, style: pad }) { mut v =>
             v.image("layer", ui.Size { w: ALT_PT, h: ALT_PT }, s.alt)
+            v.image("portrait", ui.Size { w: 80.0, h: 160.0 }, s.pic)
         }
     }
 }
@@ -198,6 +199,11 @@ fn check(edge: u32, pic: Vec<u8>, layers: Vec<u8>) -> bool needs { ui.WindowHost
         && pix(pp, x0 - 2u64, 512u64, pw, 8u8, BG)
         && pix(pp, x0 + 514u64, 512u64, pw, 8u8, BG)
 
+    // Only the left half is picture. A 160 px tile needs the 256 mip, never the flat 128.
+    let portrait = pic.slice(0u64, chain_bytes(512u32))
+    for i in 0..per { portrait[i] = layers[i] }
+    st.pic = sh.upload_bc7(512u32, 256u32, 512u32, portrait.view_of())
+    if st.pic.is_none() { return false }
     let sc2 = ui.Scene.open<Msg>(64u64, PROBE_PT, PROBE_PT)
     sc2.prefer(.Instant)
     sc2.input_with(mut st, .Tick { now_ns: 2000000u64 }, draw_alt, on)
@@ -209,9 +215,11 @@ fn check(edge: u32, pic: Vec<u8>, layers: Vec<u8>) -> bool needs { ui.WindowHost
     let alt_ok = pix(ap, PROBE_PAD.to_u64() + 128u64, PROBE_PAD.to_u64() + 128u64, pw, 16u8, layer_rgb(1u64))
         && pix(ap, PROBE_PAD.to_u64(), PROBE_PAD.to_u64(), pw, 16u8, layer_rgb(1u64))
 
+    let portrait_ok = pix(ap, x0 + 70u64, x0 + 336u64, pw, 16u8, stripe_rgb(3u64))
+    if !portrait_ok { say("spike: portrait sampling failed\n") }
     if !pic_ok { say("spike: the picture check failed\n") }
     if !alt_ok { say("spike: the layer check failed\n") }
-    pic_ok && alt_ok
+    pic_ok && alt_ok && portrait_ok
 }
 
 fn sweep(f: u64) -> f32 {
