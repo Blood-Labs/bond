@@ -79,7 +79,7 @@ fn tile_rgb(i: u64) -> (u8, u8, u8) {
 fn draw(s: Spike, mut v: ui.View<Msg>) {
     let st = style_bg(mut v)
     let cols = cols_for(s.tile)
-    let curve: ui.Transition = if s.snap { .Snap } else { .Curve(ui.motion.DRIFT.enter) }
+    let curve: ui.Transition = if s.snap { .Snap } else { .Curve(motion.DRIFT.enter) }
     let tracks: Vec<ui.GridTrack> = Vec.with_capacity<ui.GridTrack>(cols)
     for c in 0..cols { tracks.push(ui.GridTrack.Fixed { pt: s.tile }) }
     v.scroll("root", ui.Box { h: .Fill, w: .Fill, gap: GAP, style: st }) { mut v =>

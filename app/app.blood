@@ -560,6 +560,7 @@ pub fn key_press(e: ui.engine.HostEvent) -> Option<bondcore.KeyPress> {
         .Escape => bondcore.Key.Escape,
         .Backspace => bondcore.Key.Backspace,
         .Delete => bondcore.Key.Delete,
+        .Insert => bondcore.Key.Insert,
         .Left => bondcore.Key.Left,
         .Right => bondcore.Key.Right,
         .Up => bondcore.Key.Up,

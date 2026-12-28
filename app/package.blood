@@ -5,6 +5,7 @@ Package {
     ffi: Ffi {}
     deps: [
         Dep { name: "bondcore" }
+        Dep { name: "motion" }
         Dep { name: "bondnative", allow_ffi: true }
         // bvid's player and X11 windows, vendored into pkg/bvnative at a pinned commit.
         Dep { name: "bvnative", allow_ffi: true }

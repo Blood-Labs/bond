@@ -16,8 +16,10 @@ bvid_repo=${BVID_REPO:-/home/kevin/coding/blood/bvid}
 apply_patches() {
   shopt -s nullglob
   for p in patches/ui/*.patch; do
-    if git apply --check --reverse "$p" >/dev/null 2>&1; then continue; fi
-    git apply "$p" || { echo "error: $p did not apply" >&2; exit 1; }
+    # GNU patch tolerates the line drift upstream 0.0.26 introduced; only real context
+    # conflicts fail, and every added or removed line still has to match exactly.
+    if patch -p1 -F3 -R --dry-run --no-backup-if-mismatch <"$p" >/dev/null 2>&1; then continue; fi
+    patch -p1 -F3 --no-backup-if-mismatch <"$p" || { echo "error: $p did not apply" >&2; exit 1; }
   done
 }
 
@@ -31,7 +33,7 @@ have=$(git -C .ref/blood describe --tags --exact-match 2>/dev/null || true)
 [ "$(git -C "$bvid_repo" rev-parse "$bvid^{commit}" 2>/dev/null || true)" = "$bvid" ] \
   || { echo "error: $bvid_repo does not hold bvid commit $bvid" >&2; exit 1; }
 rm -rf pkg.new; mkdir -p pkg.new/bvnative
-git -C .ref/blood archive "$want" pkg/{abi,ui,ui/authority,ui/doc,ui/handoff,ui/render_plan,ui/tokens,verify} | tar x -C pkg.new --strip-components=1
+git -C .ref/blood archive "$want" pkg/{abi,color,gpu,motion,ui,ui/authority,ui/doc,ui/handoff,ui/render_plan,ui/tokens,verify} | tar x -C pkg.new --strip-components=1
 echo "$want" > pkg.new/.version
 # Read-only copy of bvid's native/ (player, screen, lock) as the package bvnative. Never edited here.
 git -C "$bvid_repo" archive "$bvid" native | tar x -C pkg.new/bvnative --strip-components=1

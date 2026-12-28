@@ -4,10 +4,9 @@
  #define MAX_GLYPHS      32768u
  #define MAX_CLIPS       16384u
  _Static_assert(MAX_CLIPS == UI_CLIP_CAP, "MAX_CLIPS must match ui_clips.h UI_CLIP_CAP");
--#define MAX_IMAGE_INSTS 1024u
+ #define INITIAL_IMAGE_INSTS 1024u
 -// Image ids are 1..MAX_IMAGES; 0 names none.
 -#define MAX_IMAGES      256u
-+#define MAX_IMAGE_INSTS 4096u
 +// Image ids are 1..MAX_IMAGES; 0 names none. Pages of BC7 copies hold many layers each, so
 +// thousands of pictures share a few textures (Bond draws up to 8,192 small tiles).
 +#define MAX_IMAGES      4096u
@@ -293,7 +292,7 @@
  
  // Draws 'count' image instances from 'first', one draw per run of instances naming the same image;
 @@ -1285,6 +1491,13 @@
-     ui_partition_images_banded(images, image_count, fb_cn, g->imgs, MAX_IMAGE_INSTS,
+     ui_partition_images_banded(images, img_need, fb_cn, g->imgs, g->image_cap,
          &base_i, &base_i_max, prim_base_mask, &ov_i, &ov_i_max, prim_ov_mask);
      uint32_t in_n = base_i + ov_i;
 +    for (uint32_t i = 0; i < in_n; i++) {
