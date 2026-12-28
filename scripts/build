@@ -8,7 +8,7 @@
 #   --dry-run  show what would run; change nothing
 # Environment: BOND_DEST (install path, default ~/.local/bin/bond),
 #              BLOOD_CC (default: this repo's scripts/cc),
-#              BLOOD_TOOLCHAIN (default 0.0.22)
+#              BLOOD_TOOLCHAIN (default 0.0.26)
 # Exit: 0 installed, 1 build failed, 2 usage, 3 missing tool
 #
 # examples:
@@ -33,7 +33,7 @@ done
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 dest=${BOND_DEST:-$HOME/.local/bin/bond}
 export PATH="$HOME/.blood/bin:$PATH"
-export BLOOD_TOOLCHAIN="${BLOOD_TOOLCHAIN:-0.0.22}"
+export BLOOD_TOOLCHAIN="${BLOOD_TOOLCHAIN:-0.0.26}"
 export BLOOD_CC="${BLOOD_CC:-$root/scripts/cc}"
 
 command -v blood >/dev/null || die 3 'blood not found; install it under ~/.blood/bin (see bloodlang.dev)'

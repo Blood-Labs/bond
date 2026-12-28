@@ -60,7 +60,7 @@ Each capability below is a merged card with its ported Rust tests, not a mock-up
 
 ## Where The Code Is
 
-- `workspace.blood` — the `bondcore`, `bondnative` and `bond` packages, with the toolchain pinned to Blood 0.0.22.
+- `workspace.blood` — the `bondcore`, `bondnative` and `bond` packages, with the toolchain pinned to Blood 0.0.26.
 - `core/` — the viewer logic ported from Fondly, one module per card plus its `_tests.blood`; `core/types.blood` holds the whole contract (`Kind`, `Entry`, `State`, `Action`, `Effect`, `Look`, …), and `core/state.blood` is `apply`, which sends every action to its card and owns the rules no card owns (`PASS core/state.blood 18 tests`).
 - `native/` — `shim.c` decodes JPEG and HEIF, halves and encodes BC7, and holds the X11 child-window helpers the video spike needs; it declares the slices of `turbojpeg.h` and `heif.h` it calls because this machine has their runtime libraries but not the development headers. `build.blood` writes the copy files (`build_copies` writes a `.bm` chain down to 1x1 and a `.bl` holding the 1024 and 2048 levels), and `third_party/bc7enc16/` is the vendored encoder.
 - `app/` — the window: `main.blood` provides the host layers and calls `bond.run()`, `app.blood` runs the key, action and effect loop, `loader.blood` builds copies off the UI thread, `pool.blood` keeps GPU pages, and `grid.blood`, `list.blood`, `sidebar.blood`, `dialogs.blood` and `pickbar.blood` draw the views.
@@ -70,10 +70,10 @@ Each capability below is a merged card with its ported Rust tests, not a mock-up
 
 ## Build, Check And Run
 
-Blood 0.0.22 lives in `~/.blood/bin` and is not on `PATH`. Clone its source once, then copy the packages and type-check the workspace:
+Blood 0.0.26 lives in `~/.blood/bin` and is not on `PATH`. Clone its source once, then copy the packages and type-check the workspace:
 
 ```sh
-git clone --depth 1 -b v0.0.22 https://github.com/anomalyco/blood.git .ref/blood
+git clone --depth 1 -b v0.0.26 https://github.com/anomalyco/blood.git .ref/blood
 scripts/vendor
 PATH="$HOME/.blood/bin:$PATH" BLOOD_CC="$PWD/scripts/cc" blood check core native app
 ```

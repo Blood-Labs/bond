@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Copies the Blood packages this project uses from .ref/blood (tag v0.0.22) into the git-ignored pkg/,
+# Copies the Blood packages this project uses from .ref/blood (tag v0.0.26) into the git-ignored pkg/,
 # and bvid's player from its pinned commit into pkg/bvnative, then applies every patches/ui/*.patch.
 # They must be workspace members: Blood refuses the window package's C code when it is fetched instead.
 set -euo pipefail
 case "${1:-}" in -h|--help) echo "usage: scripts/vendor   (makes pkg/ if it is missing or from another version)"; exit 0 ;; '') ;; *) echo "error: unknown option $1" >&2; exit 2 ;; esac
 cd "$(dirname "$0")/.."
-want=v0.0.22
+want=v0.0.26
 # Recopy pristine sources when an already applied patch changes.
 patches=$(sha256sum patches/ui/*.patch)
 # bvid's native player, pinned. BVID_REPO lets a checkout elsewhere be used; the commit is fixed.
