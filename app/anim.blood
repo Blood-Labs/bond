@@ -144,10 +144,28 @@ priv fn oldest_run(a: Anims) -> u64 {
     at
 }
 
+/// One diagnostic line, written only when `BOND_ANIM_TRACE` names a file.
+priv fn anim_trace(line: str) needs { std.sys.Fs, std.sys.Env } {
+    let file: Option<str> = std.sys.Env.var_non_empty("BOND_ANIM_TRACE")
+    match file {
+        .Some(path) => {
+            let fd: std.os.Fd = try { std.sys.Fs.open(path, std.sys.OpenHow.Append)? } catch {
+                std.sys.IoError { .. } => return,
+            }
+            defer std.sys.Fs.close_quiet(move fd)
+            let bytes: Vec<u8> = std.bytes.of_str("${line}\n")
+            let _ = try { std.sys.Fs.write_all(fd, bytes.view_of())?; true } catch {
+                std.sys.IoError { .. } => false,
+            }
+        },
+        .None => (),
+    }
+}
+
 /// Shows the frame each wanted GIF has due now, at most `ANIM_UPLOAD_PER_TICK` uploads, frees the
 /// textures left behind, and releases sequences that stopped being wanted for `ANIM_KEEP_MS`.
 /// Answers whether anything reached the screen, so the window knows to draw again.
-pub fn Anims.advance(mut a: Anims, mut sh: ui.Window, keys: [str], now_ms: u64) -> bool needs { ui.WindowHost } {
+pub fn Anims.advance(mut a: Anims, mut sh: ui.Window, keys: [str], now_ms: u64) -> bool needs { ui.WindowHost, std.sys.Env, std.sys.Fs } {
     let changed: bool = false
     let uploads: u64 = 0u64
     for i in 0..a.runs.len() {
@@ -162,6 +180,7 @@ pub fn Anims.advance(mut a: Anims, mut sh: ui.Window, keys: [str], now_ms: u64) 
         if uploads >= ANIM_UPLOAD_PER_TICK { continue }
         if a.runs[i].img.is_none() {
             let id: ui.ImageId = sh.upload_image(a.runs[i].frames[0u64].view_of(), a.runs[i].w.to_u64(), a.runs[i].h.to_u64())
+            anim_trace("upload key=${a.runs[i].key} ${a.runs[i].w}x${a.runs[i].h} id=${id.raw}")
             if !id.is_none() {
                 a.runs[i].img = id
                 a.runs[i].started_ms = now_ms
@@ -176,6 +195,7 @@ pub fn Anims.advance(mut a: Anims, mut sh: ui.Window, keys: [str], now_ms: u64) 
         let at: u64 = bondcore.frame_at(a.runs[i].delays.view_of(), a.runs[i].started_ms, now_ms)
         let next: u64 = bondcore.next_at(a.runs[i].delays.view_of(), a.runs[i].started_ms, now_ms)
         let id: ui.ImageId = sh.replace_image(a.runs[i].img, a.runs[i].frames[at].view_of(), a.runs[i].w.to_u64(), a.runs[i].h.to_u64())
+        anim_trace("replace key=${a.runs[i].key} frame=$at id=${id.raw}")
         if !id.is_none() {
             a.runs[i].img = id
         }
