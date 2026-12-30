@@ -33,7 +33,10 @@ pub fn viewer_px(s: bondcore.State) -> f32 {
 
 /// The viewer: the selected photo, or its name while the copy is not on the GPU yet. A folder,
 /// a sound or an empty selection says what it found instead.
-pub fn viewer_view(s: bondcore.State, p: Pool, a: Anims, mut v: ui.View<bondcore.Action>) {
+/// The bar's own colours, from the video spike: a raised panel with muted text.
+priv fn vw_bar_bg() -> ui.Color { ui.Color.srgb(0x18u8, 0x1bu8, 0x22u8, 1.0) }
+
+pub fn viewer_view(s: bondcore.State, p: Pool, a: Anims, info: VideoInfo, mut v: ui.View<bondcore.Action>) {
     let ground: ui.StyleId = v.style(ui.Style { bg: .Some(vw_bg()) })
     let ink: ui.StyleId = v.style(ui.Style {
         color: .Some(vw_text()),
@@ -81,6 +84,24 @@ pub fn viewer_view(s: bondcore.State, p: Pool, a: Anims, mut v: ui.View<bondcore
                         },
                         .None => v.text("viewer-name", e.name.clone(), ink),
                     }
+                }
+                if info.active {
+                    let bar: ui.StyleId = v.style(ui.Style { bg: .Some(vw_bar_bg()) })
+                    let time: str = "${video_clock(info.pos_ms)} / ${video_clock(info.dur_ms)}"
+                    let state: str = if info.paused { "paused" } else { "playing" }
+                    v.row("video-bar", ui.Box {
+                        w: .Fill,
+                        h: .Fixed { pt: bar_h() },
+                        gap: 14.0,
+                        pad: ui.Insets.all(10.0),
+                        align: .Center,
+                        justify: .Start,
+                        style: bar,
+                    }, |mut v| {
+                        v.text("video-state", state, dim)
+                        v.text("video-time", time, ink)
+                        v.text("video-name", info.name.clone(), dim)
+                    })
                 }
             },
         }

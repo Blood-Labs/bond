@@ -448,10 +448,10 @@ priv fn draw_error(msg: str, mut v: ui.View<bondcore.Action>) {
 
 /// The window: the grid or the viewer, the sidebar and the status bar, the picker's own bar, the
 /// dialogs and, last, the error line. The dialogs, the menus and the pick bar are their cards'.
-pub fn app_view(s: bondcore.State, p: Pool, a: Anims, mut v: ui.View<bondcore.Action>) needs { std.sys.Clock } {
+pub fn app_view(s: bondcore.State, p: Pool, a: Anims, info: VideoInfo, mut v: ui.View<bondcore.Action>) needs { std.sys.Clock } {
     v.stack("app-root", ui.Box.fill(), |mut v| {
         if s.screen is bondcore.Screen.Viewer {
-            viewer_view(s, p, a, mut v)
+            viewer_view(s, p, a, info, mut v)
         } else {
             v.row("grid-screen", ui.Box {
                 w: .Fill,
@@ -895,13 +895,14 @@ fn lay_out_screen(mut s: bondcore.State) {
 
 /// The window's whole life: layout, the copy pipeline, the frame, the keys, the effects, and the
 /// `BOND_SMOKE` deadline. Returns the exit code.
-fn window_loop(mut state: bondcore.State, mut work: Loader, store: Store, mut sh: ui.Window, smoke: Option<u64>, prefs_file: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, ui.WindowHost, bondnative.BondSys } {
+fn window_loop(mut state: bondcore.State, mut work: Loader, store: Store, mut sh: ui.Window, smoke: Option<u64>, prefs_file: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.sys.Env, std.Unsafe, ui.WindowHost, bondnative.BondSys, bvnative.XSys, bvnative.MpvSys, bvnative.LockSys } {
     let sc = ui.Scene.open<bondcore.Action>(4096u64, WIN_W, WIN_H)
     sc.prefer(.Full)
     let text: ui.OutlineText = ui.OutlineText {}
     let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(APP_EVENTS, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
     let pool: Pool = Pool.new()
     let anims: Anims = Anims.new()
+    let video: Video = Video.new()
     let copies: Copies = Copies { seen: Map.new() }
     let asked: Map<str, bool> = Map.new()
     let keys: Vec<str> = Vec.new()
@@ -976,6 +977,14 @@ fn window_loop(mut state: bondcore.State, mut work: Loader, store: Store, mut sh
         if anims.advance(mut sh, anim_keys.view_of(), now_ms) {
             changed = true
         }
+        // bvid's player follows the selection: a video on the viewer plays in place, anything
+        // else puts the child window away. Pumping first keeps the bar's state current.
+        if Video.sync(mut video, state, mut sh) {
+            changed = true
+        }
+        if Video.pump(mut video, now_ms) {
+            changed = true
+        }
         let out: FrameOut = frame_work(mut state, mut pool, store, mut copies, mut work, mut sh, keys.view_of(), now_ms)
         if out.builds || out.uploaded > 0u64 {
             changed = true
@@ -985,21 +994,21 @@ fn window_loop(mut state: bondcore.State, mut work: Loader, store: Store, mut sh
             changed = false
             sc.invalidate()
         }
-        sc.input_with(mut state, ui.Input.Tick { now_ns: now_ns }, |s, mut v| app_view(s, pool, anims, mut v), |mut s, move a, move cmds| {
+        sc.input_with(mut state, ui.Input.Tick { now_ns: now_ns }, |s, mut v| app_view(s, pool, anims, Video.info(video), mut v), |mut s, move a, move cmds| {
             let effs: Vec<bondcore.Effect> = bondcore.apply(mut s, a, std.sys.Clock.now() / 1_000_000u64)
             for ef in move effs {
                 effects.push(ef)
             }
             cmds
         })
-        let kind: ui.engine.FrameKind = sc.step_with(state, mut sh, text, |s, mut v| app_view(s, pool, anims, mut v))
+        let kind: ui.engine.FrameKind = sc.step_with(state, mut sh, text, |s, mut v| app_view(s, pool, anims, Video.info(video), mut v))
         if !(kind is ui.engine.FrameKind.Idle) {
             let _ = sh.present(mut sc, kind, sc.wants_frame())
         }
         // The host's raw events: clicks reach the scene, keys are decoded here for `bondcore`.
         let open: bool = {
             let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0u64, APP_EVENTS)
-            let live: bool = sh.poll_inputs_with(APP_POLL_MS, mut into, mut sc, mut state, text, |s, mut v| app_view(s, pool, anims, mut v), |mut s, move a, move cmds| {
+            let live: bool = sh.poll_inputs_with(APP_POLL_MS, mut into, mut sc, mut state, text, |s, mut v| app_view(s, pool, anims, Video.info(video), mut v), |mut s, move a, move cmds| {
                 let effs: Vec<bondcore.Effect> = bondcore.apply(mut s, a, std.sys.Clock.now() / 1_000_000u64)
                 for ef in move effs {
                     effects.push(ef)
@@ -1075,6 +1084,13 @@ fn window_loop(mut state: bondcore.State, mut work: Loader, store: Store, mut sh
                 }
                 let key: Option<bondcore.KeyPress> = key_press(into[k])
                 if key is .Some(pressed) {
+                    if Video.active(video) {
+                        if Video.key(mut video, pressed.clone()) {
+                            changed = true
+                            into[k] = ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
+                            continue
+                        }
+                    }
                     let actions: Vec<bondcore.Action> = bondcore.on_key(state, pressed)
                     for act in move actions {
                         let effs: Vec<bondcore.Effect> = bondcore.apply(mut state, act, now_ms)
@@ -1149,6 +1165,7 @@ fn window_loop(mut state: bondcore.State, mut work: Loader, store: Store, mut sh
             std.time.sleep(std.time.millis(APP_IDLE_MS.to_i64()))
         }
     }
+    video.close()
     anims.close(mut sh)
     match smoke {
         .Some(_) => {
@@ -1188,7 +1205,7 @@ fn say_out(line: str) needs { std.sys.Stdio } {
 }
 
 /// The whole program: arguments, preferences, the window, the loader's four workers and the loop.
-pub fn run() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, ui.WindowHost, bondnative.BondSys } {
+pub fn run() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, std.Unsafe, ui.WindowHost, bondnative.BondSys, bvnative.XSys, bvnative.MpvSys, bvnative.LockSys } {
     let args: Args = parse_args(std.os.args())
     if args.bad.len > 0u64 {
         std.sys.Stdio.eprintln("bond: ${args.bad}")

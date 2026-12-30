@@ -1,7 +1,9 @@
 # Animated GIFs in the grid and the viewer, and bvid playing video inside Bond
 
-Status: approved by Kevin (2026-12-30). Branch `0.0.26`, based on the unmerged Blood 0.0.26
-upgrade. Toolchain 0.0.26.
+Status: done (2026-12-30). Branch `0.0.26`, based on the unmerged Blood 0.0.26 upgrade.
+Toolchain 0.0.26. Commits: `c5595f7` (first frame and the package), `90b26b8` (animation),
+the video commit that follows this plan update. Not merged into `main` and not pushed: `main`
+publishes the 0.0.25 build, and the 0.0.26 branch is Kevin's call.
 
 ## Context
 
@@ -177,11 +179,25 @@ pub fn Video.info(v: Video) -> VideoInfo
   recorded quits happened, and every path has a `Player.close` in `defer`.
 - GIF frames are decoded on loader workers only, so a slow 4K GIF never stalls the window.
 
-## Verification
+## Verification (measured 2026-12-30)
 
-- Every card's `scripts/check` line, then `blood check core native app` and the whole suite.
-- A real window on a private Xvfb over a folder of generated GIFs: the tile's pixels change
-  between two screenshots, and the viewer's picture changes too.
-- `bvid` fixture clip on the same Xvfb: the child window is mapped above the bar, mpv logs
-  `Loaded`, Space pauses, Escape closes it.
-- A screenshot for the README landing image.
+- `PASS native/build.blood 18 tests`, `PASS core/anim.blood 9`, `PASS app/loader.blood 25`,
+  `PASS app/anim.blood 8`, `PASS app/video.blood 6`, `PASS app/app.blood 13`, `PASS app/grid.blood 17`,
+  `PASS core/fsmodel.blood 23`; `blood check core native app` clean; combined run of the touched
+  suites: 120 passed, 0 failed.
+- `scripts/check-host` passes buttons, scale and drag with the new image patch folder.
+- Xvfb with i3 over a folder of two generated GIFs: two root screenshots 0.5 s apart differ by
+  9,952 pixels in the grid, Enter changes 960,000 pixels (the viewer opened), and the viewer's
+  own pair differs by 13,301 pixels (the animation runs at full size).
+- Xvfb with i3 on a generated 12 s clip: `BOND_VIDEO_TRACE` shows `open`, `pause=yes`, `pause=no`
+  and `stop` from Space, Space and Escape; `xwininfo -tree` shows Bond's child window with mpv's
+  own `("mpvk" "mpv")` inside it, then none after Escape.
+- Screenshot pixel motion *inside* mpv's window could not be captured here: ImageMagick cannot
+  read the Vulkan window's image on this X server ("Resource temporarily unavailable"). The
+  manual check left for Kevin: open a real clip on the real screen and watch it move.
+
+## Remaining work
+
+- Install and screenshot: the README landing image and the Discord capture are not made yet.
+- bvid's exit bug (DC3) still applies to playback outside the tested path; the embed does not
+  request full screen.

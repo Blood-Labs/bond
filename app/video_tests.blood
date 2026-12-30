@@ -1,0 +1,40 @@
+/// The embedded player's geometry and labels, tested without a display: the child window's
+/// rectangle, the bar, and the clock.
+namespace bond
+
+test "the_video_area_leaves_the_bar_at_the_bottom" {
+    let (x, y, w, h) = video_area((1200.0f32, 800.0f32), 1.0f32)
+    assert x == 0i32 && y == 0i32
+    assert w == 1200u32
+    assert h == 756u32
+}
+
+test "the_video_area_follows_the_desktop_scale" {
+    let (x, y, w, h) = video_area((1200.0f32, 800.0f32), 1.5f32)
+    assert x == 0i32 && y == 0i32
+    assert w == 1800u32
+    assert h == 1134u32
+}
+
+test "a_window_shorter_than_the_bar_keeps_one_pixel" {
+    let (x, y, w, h) = video_area((10.0f32, 10.0f32), 1.0f32)
+    assert x == 0i32 && y == 0i32
+    assert w == 10u32
+    assert h == 1u32
+}
+
+test "the_bar_is_the_plans_height" {
+    assert bar_h() == 44.0f32
+}
+
+test "the_clock_reads_minutes_and_seconds" {
+    assert video_clock(0u64) == "0:00"
+    assert video_clock(3000u64) == "0:03"
+    assert video_clock(65_000u64) == "1:05"
+    assert video_clock(3_600_000u64) == "60:00"
+}
+
+test "the_clock_pads_a_single_digit_second" {
+    assert video_clock(9000u64) == "0:09"
+    assert video_clock(610_000u64) == "10:10"
+}

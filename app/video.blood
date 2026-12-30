@@ -1,0 +1,461 @@
+/// bvid's player inside Bond: one child X11 window hung under Bond's own window, covering the
+/// viewer above a 44 pt controls bar, and the midpoint frame drawn by the pool until mpv has a
+/// real picture. Ported from `app/spike_video.blood`, which proved the child window, the `0.8 s`
+/// window start and the fullscreen quit bug on this machine.
+namespace bond
+
+/// The controls bar under the video, in points, as the video spike used.
+pub const VIDEO_BAR_PT: f32 = 44.0
+/// How often the bar's position and length are read from mpv, in milliseconds.
+priv const VIDEO_POLL_MS: u64 = 250u64
+/// How long playback must have run before mpv's configured output is trusted as a picture.
+priv const VIDEO_SETTLE_MS: u64 = 250u64
+/// Where bvid keeps the "a video is playing" lock, as its own player does.
+priv const VIDEO_LOCK: str = "playing.lock"
+
+/// One diagnostic line, written only when `BOND_VIDEO_TRACE` names a file. The window has no
+/// terminal, so a check of the embed reads this instead of guessing from a screenshot.
+priv fn trace(line: str) needs { std.sys.Fs, std.sys.Env } {
+    let file: Option<str> = std.sys.Env.var_non_empty("BOND_VIDEO_TRACE")
+    match file {
+        .Some(path) => {
+            let fd: std.os.Fd = try { std.sys.Fs.open(path, std.sys.OpenHow.Append)? } catch {
+                std.sys.IoError { .. } => return,
+            }
+            defer std.sys.Fs.close_quiet(move fd)
+            let bytes: Vec<u8> = std.bytes.of_str("${line}\n")
+            let _ = try { std.sys.Fs.write_all(fd, bytes.view_of())?; true } catch {
+                std.sys.IoError { .. } => false,
+            }
+        },
+        .None => (),
+    }
+}
+
+/// What the viewer draws over the video area: the bar's label, whether the player runs, and the
+/// two times. A plain struct so `app_view` can draw it without holding the player.
+pub struct VideoInfo {
+    pub active: bool
+    pub paused: bool
+    pub pos_ms: u64
+    pub dur_ms: u64
+    pub name: str
+}
+
+/// The bar's height in points.
+pub fn bar_h() -> f32 {
+    VIDEO_BAR_PT
+}
+
+/// The child window's rectangle in window pixels: the whole window, less the bar, at the desktop
+/// scale. The child never starts below y 0, and never has a zero side, which Xlib treats as
+/// `BadValue` and ends the process for.
+pub fn video_area(win: (f32, f32), scale: f32) -> (i32, i32, u32, u32) {
+    let px_w: u32 = std.num.max(1u32, (win.0 * scale).to_u32())
+    let px_h: u32 = std.num.max(1u32, (win.1 * scale).to_u32())
+    let bar: u32 = (bar_h() * scale).to_u32()
+    let pic: u32 = if px_h > bar { px_h - bar } else { 1u32 }
+    (0i32, 0i32, px_w, pic)
+}
+
+/// A position or length as minutes and seconds, e.g. `0:03`.
+pub fn video_clock(ms: u64) -> str {
+    let secs: u64 = ms / 1000u64
+    let m: u64 = secs / 60u64
+    let s: u64 = secs % 60u64
+    let out: str = ""
+    std.text.push_u64(mut out, m)
+    out.push(":")
+    if s < 10u64 { out.push("0") }
+    std.text.push_u64(mut out, s)
+    out
+}
+
+/// One embedded player. The screen and its child window live as long as the struct: a new clip
+/// reuses them, so the X server never holds a window this app forgot about.
+pub struct Video {
+    priv screen: Option<bvnative.Screen>
+    priv child: u64,
+    priv player: Option<bvnative.Player>
+    priv lock: Option<bvnative.Lock>,
+    /// The file the player holds, so the same selection does not restart it.
+    priv path: str,
+    priv name: str,
+    /// True once the player has a configured output and playback has run `VIDEO_SETTLE_MS`.
+    priv shown: bool,
+    priv paused: bool,
+    priv pos_ms: u64,
+    priv dur_ms: u64,
+    /// The last moment the bar read its times, so `mpv` is not queried every frame.
+    priv polled_ms: u64,
+    /// The child's pixel size at its last resize: 0 means it has never been placed.
+    priv last_w: u32,
+    priv last_h: u32,
+    /// A file the player could not open here, so the fallback runs once instead of every frame.
+    priv refused: str,
+}
+
+pub fn Video.new() -> Video {
+    Video {
+        screen: .None,
+        child: 0u64,
+        player: .None,
+        lock: .None,
+        path: "",
+        name: "",
+        shown: false,
+        paused: false,
+        pos_ms: 0u64,
+        dur_ms: 0u64,
+        polled_ms: 0u64,
+        last_w: 0u32,
+        last_h: 0u32,
+        refused: "",
+    }
+}
+
+/// Whether this player is open on this file right now.
+pub fn Video.on_file(v: Video, path: str) -> bool {
+    v.player.is_some() && v.path == path
+}
+
+/// Whether this player holds a clip right now.
+pub fn Video.active(v: Video) -> bool {
+    v.player.is_some()
+}
+
+/// What the viewer draws above the video area.
+pub fn Video.info(v: Video) -> VideoInfo {
+    VideoInfo {
+        active: v.player.is_some(),
+        paused: v.paused,
+        pos_ms: v.pos_ms,
+        dur_ms: v.dur_ms,
+        name: v.name.clone(),
+    }
+}
+
+/// bvid's lock folder, so the wallpaper pauses while a clip plays here.
+fn video_lock_dir() -> str needs { std.sys.Env } {
+    let runtime: str = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+    if runtime.is_empty() { "${std.sys.temp_dir()}/bvid" } else { "$runtime/bvid" }
+}
+
+/// Starts `bvid PATH`, or `xdg-open PATH` when bvid is not installed. True when one started.
+fn open_elsewhere(path: str) -> bool needs { std.sys.Process } {
+    for program in ["bvid", "xdg-open"] {
+        let cmd: std.sys.Command = std.sys.Command {
+            program: program.clone(),
+            args: Vec.new(),
+            cwd: "",
+            stdout: std.sys.Stream.Null,
+            stderr: std.sys.Stream.Null,
+            timeout_ns: 0u64,
+        }
+        cmd.args.push(path.clone())
+        match try { let _out: std.sys.Output = std.sys.Process.run(cmd)?; true } catch {
+            std.sys.IoError { .. } => false,
+            std.sys.Nonzero { .. } => false,
+        } {
+            true => return true,
+            false => (),
+        }
+    }
+    false
+}
+
+/// Hides or shows the child window; X11 takes the change at `flush`.
+fn video_map(v: Video, on: bool) needs { bvnative.XSys } {
+    match v.screen {
+        .Some(s) => {
+            if on { bvnative.Screen.show(s, v.child) } else { bvnative.Screen.hide(s, v.child) }
+            bvnative.Screen.flush(s)
+        },
+        .None => (),
+    }
+}
+
+/// Places the child over the viewer's area, and resizes it when the window changed.
+fn video_place(mut v: Video, win: (f32, f32), scale: f32) needs { bvnative.XSys } {
+    let (x, y, w, h) = video_area(win, scale)
+    if w == v.last_w && h == v.last_h {
+        return
+    }
+    match v.screen {
+        .Some(s) => {
+            bvnative.Screen.move_to(s, v.child, x, y)
+            bvnative.Screen.resize(s, v.child, w, h)
+            bvnative.Screen.flush(s)
+            v.last_w = w
+            v.last_h = h
+        },
+        .None => (),
+    }
+}
+
+/// Opens the player on `path` in the child window. Answers whether it started; a failure leaves
+/// no player behind and the caller falls back to bvid's own window.
+fn video_start(mut v: Video, parent: u64, path: str, name: str, win: (f32, f32), scale: f32) -> bool needs { bvnative.XSys, bvnative.MpvSys, bvnative.LockSys, std.sys.Env, std.sys.Fs, std.Unsafe } {
+    // Xlib ends the process on a BadWindow, so a parent of zero is refused here instead of
+    // creating a child under a window that does not exist.
+    if parent == 0u64 {
+        return false
+    }
+    // The screen and the child window are made once and reused: mpv puts its own window inside
+    // this one, and closing the connection would strand it.
+    if v.screen.is_none() {
+        let screen: bvnative.Screen = try { bvnative.Screen.open()? } catch {
+            bvnative.NoDisplay { .. } => return false,
+        }
+        v.screen = .Some { value: screen }
+    }
+    let (x, y, w, h) = video_area(win, scale)
+    if v.child == 0u64 {
+        match v.screen {
+            .Some(s) => {
+                v.child = bvnative.Screen.child(s, parent, x, y, w, h)
+            },
+            .None => (),
+        }
+        if v.child == 0u64 {
+            return false
+        }
+        v.last_w = w
+        v.last_h = h
+    } else {
+        video_place(mut v, win, scale)
+    }
+    if v.child == 0u64 {
+        return false
+    }
+    let opts: Vec<(str, str)> = [
+        ("config", "no"),
+        ("terminal", "no"),
+        ("idle", "yes"),
+        ("vo", "gpu-next"),
+        ("gpu-api", "vulkan"),
+        ("vulkan-swap-mode", "mailbox"),
+        ("hwdec", "nvdec"),
+        ("hwdec-extra-frames", "1"),
+        ("wid", "${v.child}"),
+        ("osc", "no"),
+        ("input-default-bindings", "no"),
+        ("input-vo-keyboard", "no"),
+        ("input-cursor-passthrough", "yes"),
+        ("keep-open", "yes"),
+        ("loop-file", "no"),
+    ]
+    let player: bvnative.Player = try { bvnative.Player.open(opts.view_of())? } catch {
+        bvnative.MpvError { .. } => return false,
+        std.Malformed { .. } => return false,
+    }
+    let loaded: bool = try { player.command(["loadfile", path.clone()])?; true } catch {
+        bvnative.MpvError { .. } => false,
+        std.Malformed { .. } => false,
+    }
+    if !loaded {
+        trace("load-failed path=$path")
+        player.close()
+        return false
+    }
+    v.player = .Some { value: player }
+    trace("open wid=${v.child} path=$path")
+    v.path = path.clone()
+    v.name = name.clone()
+    v.shown = false
+    v.paused = false
+    v.pos_ms = 0u64
+    v.dur_ms = 0u64
+    v.polled_ms = 0u64
+    v.refused = ""
+    video_map(v, false)
+    let dir: str = video_lock_dir()
+    let _ = try { std.sys.Fs.make_dir_all(dir.clone())?; true } catch { std.sys.IoError { .. } => false }
+    let shared: Option<bvnative.Lock> = try { std.Option.Some { value: bvnative.Lock.shared("$dir/$VIDEO_LOCK".clone())? } } catch {
+        bvnative.LockError { .. } => Option<bvnative.Lock>.None,
+        std.Malformed { .. } => Option<bvnative.Lock>.None,
+    }
+    match shared {
+        .Some(l) => v.lock = .Some { value: l },
+        .None => (),
+    }
+    true
+}
+
+/// Stops the player and hides the child window. The screen stays open for the next clip.
+pub fn Video.stop(mut v: Video) needs { bvnative.XSys, bvnative.MpvSys, bvnative.LockSys, std.sys.Env, std.sys.Fs, std.Unsafe } {
+    video_map(v, false)
+    let player: Option<bvnative.Player> = std.Option.take<bvnative.Player>(mut v.player)
+    if player.is_some() {
+        trace("stop path=${v.path}")
+    }
+    match player {
+        .Some(p) => {
+            // Ask mpv to quit first, so its threads end before the handle is destroyed.
+            let _ = try { p.command(["quit"])?; true } catch {
+                bvnative.MpvError { .. } => false,
+                std.Malformed { .. } => false,
+            }
+            p.close()
+        },
+        .None => (),
+    }
+    v.player = .None
+    let held: Option<bvnative.Lock> = std.Option.take<bvnative.Lock>(mut v.lock)
+    match held {
+        .Some(l) => l.release(),
+        .None => (),
+    }
+    v.path = ""
+    v.name = ""
+    v.shown = false
+    v.paused = false
+    v.pos_ms = 0u64
+    v.dur_ms = 0u64
+}
+
+/// Keeps the player matching the screen: a video on the viewer screen plays, every other selection
+/// stops it, and a file this machine could not embed here opens in bvid's own window once.
+pub fn Video.sync(mut v: Video, s: bondcore.State, mut sh: ui.Window) -> bool needs { ui.WindowHost, bondnative.BondSys, bvnative.XSys, bvnative.MpvSys, bvnative.LockSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.Unsafe } {
+    let wanted: Option<(str, str)> = match s.screen {
+        .Viewer => match s.entries.get_cloned(s.selected) {
+            .Some(e) => if e.kind is bondcore.Kind.Video {
+                Option<(str, str)>.Some { value: (e.path, e.name) }
+            } else {
+                Option<(str, str)>.None
+            },
+            .None => Option<(str, str)>.None,
+        },
+        .Grid => Option<(str, str)>.None,
+    }
+    // Leaving the viewer, or selecting something that is not a video, puts the player away.
+    let keep: bool = match wanted {
+        .Some((path, _)) => Video.on_file(v, path.clone()),
+        .None => false,
+    }
+    if !keep {
+        if v.player.is_some() {
+            Video.stop(mut v)
+            return true
+        }
+        match wanted {
+            .None => return false,
+            .Some((path, name)) => {
+                if v.refused == path {
+                    return false
+                }
+                if video_start(mut v, ui.Window.x11_id(sh), path.clone(), name, s.win, s.scale) {
+                    return true
+                }
+                v.refused = path.clone()
+                trace("fallback path=$path")
+                // The embed could not start on this machine: bvid's own window is the fallback.
+                if !open_elsewhere(path) {
+                    v.refused = path
+                }
+                return false
+            },
+        }
+    }
+    video_place(mut v, s.win, s.scale)
+    false
+}
+
+/// Pumps mpv's events and, every `VIDEO_POLL_MS`, the bar's times, and shows the child window once
+/// a real picture is behind it. Answers whether anything the viewer draws changed.
+pub fn Video.pump(mut v: Video, now_ms: u64) -> bool needs { bvnative.XSys, bvnative.MpvSys, bvnative.LockSys, std.sys.Env, std.sys.Fs, std.Unsafe } {
+    let player: bvnative.Player = match std.Option.take<bvnative.Player>(mut v.player) {
+        .Some(p) => p,
+        .None => return false,
+    }
+    let changed: bool = false
+    let shutdown: bool = false
+    loop {
+        match player.next_event() {
+            .None => break,
+            .Loaded => (),
+            .Restart => (),
+            .Ended { .. } => {
+                v.paused = true
+                changed = true
+                trace("ended")
+            },
+            .Shutdown => {
+                shutdown = true
+                trace("shutdown")
+                break
+            },
+            .Other => (),
+        }
+    }
+    if shutdown {
+        video_map(v, false)
+        let _ = try { player.command(["quit"])?; true } catch {
+            bvnative.MpvError { .. } => false,
+            std.Malformed { .. } => false,
+        }
+        player.close()
+        Video.stop(mut v)
+        return true
+    }
+    if now_ms >= v.polled_ms && now_ms - v.polled_ms >= VIDEO_POLL_MS {
+        v.polled_ms = now_ms
+        let pos: u64 = video_ms(player, "time-pos")
+        let dur: u64 = video_ms(player, "duration")
+        if pos != v.pos_ms || dur != v.dur_ms {
+            v.pos_ms = pos
+            v.dur_ms = dur
+            changed = true
+        }
+        if !v.shown && pos >= VIDEO_SETTLE_MS && (player.get("vo-configured") ?? "no") == "yes" {
+            v.shown = true
+            video_map(v, true)
+            changed = true
+        }
+    }
+    v.player = .Some { value: player }
+    changed
+}
+
+/// One mpv time property as milliseconds.
+fn video_ms(p: bvnative.Player, name: str) -> u64 needs { bvnative.MpvSys } {
+    let secs: f64 = std.num.parse_f64(p.get(name.clone()) ?? "0") ?? 0.0
+    if secs <= 0.0 { 0u64 } else { (secs * 1000.0 + 0.5).to_u64() }
+}
+
+/// A key the player wants: Space pauses or resumes. True when the app must not also read it.
+pub fn Video.key(mut v: Video, pressed: bondcore.KeyPress) -> bool needs { bvnative.MpvSys, std.sys.Env, std.sys.Fs, std.Unsafe } {
+    let player: bvnative.Player = match std.Option.take<bvnative.Player>(mut v.player) {
+        .Some(p) => p,
+        .None => return false,
+    }
+    let used: bool = match pressed.key {
+        .Char { text } => if text == " " {
+            let pause: bool = !v.paused
+            let value: str = if pause { "yes" } else { "no" }
+            let _ = try { player.set("pause", value)?; true } catch {
+                bvnative.MpvError { .. } => false,
+                std.Malformed { .. } => false,
+            }
+            v.paused = pause
+            trace("pause=${if pause { "yes" } else { "no" }}")
+            true
+        } else {
+            false
+        },
+        _ => false,
+    }
+    v.player = .Some { value: player }
+    used
+}
+
+/// Closes the player, the lock and the child window for good, at the loop's end.
+pub fn Video.close(mut v: Video) needs { bvnative.XSys, bvnative.MpvSys, bvnative.LockSys, std.sys.Env, std.sys.Fs, std.Unsafe } {
+    Video.stop(mut v)
+    match v.screen {
+        .Some(s) => bvnative.Screen.close(s),
+        .None => (),
+    }
+    v.screen = .None
+    v.child = 0u64
+}

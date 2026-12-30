@@ -1,7 +1,7 @@
 /// `bond`: the photo and folder window. Its files are added by `bootstrap-contract`.
 Package {
     name: "bond"
-    version: "0.1.0"
+    version: "0.1.1"
     ffi: Ffi {}
     deps: [
         Dep { name: "bondcore" }

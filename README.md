@@ -56,7 +56,8 @@ Each capability below is a merged card with its ported Rust tests, not a mock-up
 - `copy-format` fixes the on-disk pages — a 64-byte header, levels smallest first, each `ceil(w/4) * ceil(h/4) * 16` bytes — and `sharp-cap` keeps sharp copies under the configured cap (`sharp_cap_gb`) by evicting the oldest first, and refuses to delete any name that is not 32 hex digits plus `.bl` in a two-hex-digit folder.
 - `pick-state` and `view-pickbar` give the Trash flow its confirmation and bar; the full-size viewer view is still a join card.
 - Folder tiles show a live mosaic of the folder's own photos and clips (`folder-mosaic`): the loader lists the folder off the UI thread, and each pane is a pool copy clipped to cover its pane.
-- Video tiles show a frame from the clip's midpoint (`video-thumbs`), built through the same decode-halve-BC7 chain as a photo.
+- Video tiles show a frame from the clip's midpoint (`video-thumbs`), built through the same decode-halve-BC7 chain as a photo; opening one in the viewer hands it to bvid's player inside Bond's own window, with a 44 pt bar (Space pauses, Escape stops it).
+- GIFs animate as grid tiles and as the viewer's picture: the loader decodes every composed frame on a worker, and one RGBA texture per GIF is replaced as its own delays come due. A GIF that is not on screen keeps its still first-frame copy, which is also what every other surface draws.
 
 ## Where The Code Is
 
