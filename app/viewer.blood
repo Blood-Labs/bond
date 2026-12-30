@@ -33,7 +33,7 @@ pub fn viewer_px(s: bondcore.State) -> f32 {
 
 /// The viewer: the selected photo, or its name while the copy is not on the GPU yet. A folder,
 /// a sound or an empty selection says what it found instead.
-pub fn viewer_view(s: bondcore.State, p: Pool, mut v: ui.View<bondcore.Action>) {
+pub fn viewer_view(s: bondcore.State, p: Pool, a: Anims, mut v: ui.View<bondcore.Action>) {
     let ground: ui.StyleId = v.style(ui.Style { bg: .Some(vw_bg()) })
     let ink: ui.StyleId = v.style(ui.Style {
         color: .Some(vw_text()),
@@ -62,12 +62,21 @@ pub fn viewer_view(s: bondcore.State, p: Pool, mut v: ui.View<bondcore.Action>) 
                 } else {
                     let px: f32 = viewer_px(s)
                     let copy: str = bondcore.copy_key(e.path.clone())
-                    let image: Option<ui.ImageId> = p.image(copy, px)
+                    let animated: bool = e.kind is bondcore.Kind.Image && bondcore.is_gif_name(e.name.clone())
+                    let anim_size: Option<(u32, u32)> = if animated { Anims.size(a, copy.clone()) } else { Option<(u32, u32)>.None }
+                    let anim: Option<ui.ImageId> = if animated { Anims.image(a, copy.clone()) } else { Option<ui.ImageId>.None }
+                    let image: Option<ui.ImageId> = match anim {
+                        .Some(id) => Option<ui.ImageId>.Some { value: id },
+                        .None => p.image(copy.clone(), px),
+                    }
                     match image {
                         .Some(id) => {
-                            // The copy's own pixel size is not in `Pool.image`'s answer, so the
-                            // box is the window's: a 3:2 window shows a 3:2 photo unstretched.
-                            let (w, h) = fit_size(s.win, s.win, s.view.zoom, s.view.quarter_turns)
+                            // The picture's own pixel size fits inside the window, so a 3:2 GIF
+                            // and a 3:2 photo both show unstretched at the same height.
+                            let (w, h) = match anim_size {
+                                .Some((aw, ah)) => fit_size(s.win, (aw.to_f32(), ah.to_f32()), s.view.zoom, s.view.quarter_turns),
+                                .None => fit_size(s.win, s.win, s.view.zoom, s.view.quarter_turns),
+                            }
                             v.image("viewer-picture", ui.Size { w, h }, id)
                         },
                         .None => v.text("viewer-name", e.name.clone(), ink),

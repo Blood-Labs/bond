@@ -491,3 +491,12 @@ test "is_text_name_reads_preview_extensions" {
     assert !is_text_name("clip.mp4")
     assert !is_text_name("Makefile")
 }
+
+test "is_gif_name_reads_the_extension_lowercased" {
+    assert is_gif_name("turtle.gif".clone())
+    assert is_gif_name("TURTLE.GIF".clone())
+    assert is_gif_name("a.b.gif".clone())
+    assert !is_gif_name("gif".clone())
+    assert !is_gif_name("turtle.png".clone())
+    assert !is_gif_name("turtle.gif.txt".clone())
+}

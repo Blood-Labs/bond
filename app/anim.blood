@@ -1,0 +1,252 @@
+/// Animated GIFs on the screen: one decoded sequence per GIF, one plain RGBA texture that each
+/// frame replaces, and the moment the next frame is due.
+///
+/// The loader decodes the frames on a worker, so this file never reads a file. It holds the
+/// textures the grid and the viewer draw, releases the sequences that scrolled away, and asks
+/// for nothing until a caller names the GIFs it wants this frame.
+namespace bond
+
+/// How many frames one call uploads across every GIF: a big grid cycles its tiles over a few
+/// frames instead of handing the GPU every frame of every tile at once.
+priv const ANIM_UPLOAD_PER_TICK: u64 = 4u64
+/// How long a GIF that stopped being wanted keeps its texture, so a scroll back finds it ready.
+pub const ANIM_KEEP_MS: u64 = 1000u64
+/// The most sequences held at once, however many GIFs a folder holds.
+priv const ANIM_MAX_RUNS: u64 = 96u64
+
+/// One GIF's decoded sequence and the texture currently showing one of its frames.
+priv struct Run {
+    key: str,
+    edge: u32,
+    w: u32,
+    h: u32,
+    delays: Vec<u32>,
+    frames: Vec<Vec<u8>>,
+    /// The millisecond the sequence started, the moment frame `at` went up.
+    started_ms: u64,
+    /// The moment the next frame is due.
+    next_ms: u64,
+    /// The frame the texture holds.
+    at: u64,
+    img: ui.ImageId,
+    /// The last frame this run was named in a wanted list.
+    seen_ms: u64,
+}
+
+pub struct Anims {
+    priv runs: Vec<Run>,
+    /// The edge a loader ask is already on its way for, by key, until `offer` fills the run.
+    priv pending: Map<str, u32>,
+    /// Textures that left under a replaced or released run, freed on the next `advance`.
+    priv drop: Vec<ui.ImageId>,
+}
+
+pub fn Anims.new() -> Anims {
+    Anims { runs: Vec.new(), pending: Map.new(), drop: Vec.new() }
+}
+
+priv fn run_of(a: Anims, key: str) -> Option<u64> {
+    for i in 0..a.runs.len() {
+        if a.runs[i].key == key {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// True when this key is one of the frame's wanted GIFs.
+priv fn anim_listed(keys: [str], key: str) -> bool {
+    for k in keys {
+        if k == key {
+            return true
+        }
+    }
+    false
+}
+
+/// Takes one run out of the list, answering it. A stale index is impossible here, but a missing
+/// one answers `.None` rather than stopping the window.
+priv fn take_run(mut runs: Vec<Run>, at: u64) -> Option<Run> {
+    std.Vec.try_remove<Run>(mut runs, at)
+}
+
+/// Whether a sequence for this key is held at an edge at least this big, or on its way.
+pub fn Anims.has(a: Anims, key: str, edge: u32) -> bool {
+    match run_of(a, key) {
+        .Some(i) => return a.runs[i].edge >= edge,
+        .None => (),
+    }
+    let pending_edge: u32 = try { a.pending.get(key)? } catch {
+        std.NotFound { .. } => 0u32,
+    }
+    pending_edge >= edge
+}
+
+/// Asks for this GIF once. True when the caller should give a loader the file, false when the
+/// sequence is already held or already on its way. A bigger edge than the pending one replaces
+/// the pending ask, so a GIF opened in the viewer does not decode twice.
+pub fn Anims.request(mut a: Anims, key: str, edge: u32) -> bool {
+    if Anims.has(a, key.clone(), edge) {
+        return false
+    }
+    a.pending.insert(key.clone(), edge)
+    true
+}
+
+/// Takes a decoded sequence. The old sequence with the same key leaves its texture for the next
+/// `advance`, which frees it with the window that owns it. A ready with no frames keeps the run
+/// as a still: the caller draws the pool's copy under it instead.
+pub fn Anims.offer(mut a: Anims, move ready: bondcore.AnimReady) -> bool {
+    let key: str = ready.key.clone()
+    let _ = a.pending.remove(key.clone())
+    match run_of(a, key) {
+        .Some(i) => {
+            let id: ui.ImageId = a.runs[i].img
+            let _gone: Option<Run> = take_run(mut a.runs, i)
+            if !id.is_none() {
+                a.drop.push(id)
+            }
+        },
+        .None => (),
+    }
+    a.runs.push(Run {
+        key: key,
+        edge: ready.edge,
+        w: ready.w,
+        h: ready.h,
+        delays: ready.delays,
+        frames: ready.frames,
+        started_ms: 0u64,
+        next_ms: 0u64,
+        at: 0u64,
+        img: ui.ImageId.none(),
+        seen_ms: 0u64,
+    })
+    while a.runs.len() > ANIM_MAX_RUNS {
+        let victim: u64 = oldest_run(a)
+        let id: ui.ImageId = a.runs[victim].img
+        let _gone: Option<Run> = take_run(mut a.runs, victim)
+        if !id.is_none() {
+            a.drop.push(id)
+        }
+    }
+    true
+}
+
+/// The run seen longest ago, for the cap.
+priv fn oldest_run(a: Anims) -> u64 {
+    let at: u64 = 0u64
+    for i in 1..a.runs.len() {
+        if a.runs[i].seen_ms < a.runs[at].seen_ms {
+            at = i
+        }
+    }
+    at
+}
+
+/// Shows the frame each wanted GIF has due now, at most `ANIM_UPLOAD_PER_TICK` uploads, frees the
+/// textures left behind, and releases sequences that stopped being wanted for `ANIM_KEEP_MS`.
+/// Answers whether anything reached the screen, so the window knows to draw again.
+pub fn Anims.advance(mut a: Anims, mut sh: ui.Window, keys: [str], now_ms: u64) -> bool needs { ui.WindowHost } {
+    let changed: bool = false
+    let uploads: u64 = 0u64
+    for i in 0..a.runs.len() {
+        if anim_listed(keys, a.runs[i].key) {
+            a.runs[i].seen_ms = now_ms
+        }
+    }
+    for i in 0..a.runs.len() {
+        if !anim_listed(keys, a.runs[i].key) { continue }
+        // One frame is a still: the pool's copy is sharper, so it is never uploaded again.
+        if a.runs[i].frames.len() < 2u64 || a.runs[i].delays.len() < 2u64 { continue }
+        if uploads >= ANIM_UPLOAD_PER_TICK { continue }
+        if a.runs[i].img.is_none() {
+            let id: ui.ImageId = sh.upload_image(a.runs[i].frames[0u64].view_of(), a.runs[i].w.to_u64(), a.runs[i].h.to_u64())
+            if !id.is_none() {
+                a.runs[i].img = id
+                a.runs[i].started_ms = now_ms
+                a.runs[i].at = 0u64
+                a.runs[i].next_ms = bondcore.next_at(a.runs[i].delays.view_of(), now_ms, now_ms)
+                changed = true
+                uploads = uploads + 1u64
+            }
+            continue
+        }
+        if now_ms < a.runs[i].next_ms { continue }
+        let at: u64 = bondcore.frame_at(a.runs[i].delays.view_of(), a.runs[i].started_ms, now_ms)
+        let next: u64 = bondcore.next_at(a.runs[i].delays.view_of(), a.runs[i].started_ms, now_ms)
+        let id: ui.ImageId = sh.replace_image(a.runs[i].img, a.runs[i].frames[at].view_of(), a.runs[i].w.to_u64(), a.runs[i].h.to_u64())
+        if !id.is_none() {
+            a.runs[i].img = id
+        }
+        a.runs[i].at = at
+        a.runs[i].next_ms = next
+        changed = true
+        uploads = uploads + 1u64
+    }
+    let gone: Vec<ui.ImageId> = std.mem.take(mut a.drop)
+    for id in gone {
+        if !id.is_none() {
+            sh.release_image(id)
+            changed = true
+        }
+    }
+    let i: u64 = a.runs.len()
+    while i > 0u64 {
+        i = i - 1u64
+        if anim_listed(keys, a.runs[i].key) { continue }
+        if now_ms >= a.runs[i].seen_ms && now_ms - a.runs[i].seen_ms >= ANIM_KEEP_MS {
+            let id: ui.ImageId = a.runs[i].img
+            if !id.is_none() {
+                sh.release_image(id)
+                changed = true
+            }
+            let _gone: Option<Run> = take_run(mut a.runs, i)
+        }
+    }
+    changed
+}
+
+/// The texture showing this GIF's current frame, or `.None` while it is still decoding.
+pub fn Anims.image(a: Anims, key: str) -> Option<ui.ImageId> {
+    match run_of(a, key) {
+        .Some(i) => {
+            if a.runs[i].img.is_none() {
+                return Option<ui.ImageId>.None
+            }
+            Option<ui.ImageId>.Some { value: a.runs[i].img }
+        },
+        .None => Option<ui.ImageId>.None,
+    }
+}
+
+/// The pixel size of the decoded sequence, so a tile or the viewer keeps the GIF's aspect before
+/// its first frame reaches the GPU.
+pub fn Anims.size(a: Anims, key: str) -> Option<(u32, u32)> {
+    match run_of(a, key) {
+        .Some(i) => {
+            if a.runs[i].w == 0u32 || a.runs[i].h == 0u32 {
+                return Option<(u32, u32)>.None
+            }
+            Option<(u32, u32)>.Some { value: (a.runs[i].w, a.runs[i].h) }
+        },
+        .None => Option<(u32, u32)>.None,
+    }
+}
+
+/// Frees every texture this file holds. Runs as the loop ends, before the window closes.
+pub fn Anims.close(mut a: Anims, mut sh: ui.Window) needs { ui.WindowHost } {
+    for i in 0..a.runs.len() {
+        let id: ui.ImageId = a.runs[i].img
+        if !id.is_none() {
+            sh.release_image(id)
+        }
+    }
+    a.runs = Vec.new()
+    let gone: Vec<ui.ImageId> = std.mem.take(mut a.drop)
+    for id in gone {
+        if !id.is_none() {
+            sh.release_image(id)
+        }
+    }
+}

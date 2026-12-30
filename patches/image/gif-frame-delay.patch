@@ -1,0 +1,15 @@
+--- a/pkg/image/gif.blood
++++ b/pkg/image/gif.blood
+@@ -55,6 +55,12 @@
+ @inline
+ pub fn GifReader.loop_count(r: GifReader) -> Option<u32> { r.loop_count }
+ 
++/// How long a decoded frame shows, in milliseconds. The field stays private so the reader, not a
++/// caller, owns its byte order and the per-frame timing rules; an animation that schedules frames
++/// needs this number, and nothing else about the frame.
++@inline
++pub fn GifFrame.delay_ms(f: GifFrame) -> u32 { f.delay_ms }
++
+ priv fn gif_interlaced_row(y: u32, h: u32) -> u32 {
+     let first = (h + 7) / 8
+     if y < first { return y * 8 }

@@ -165,6 +165,16 @@ priv fn is_video_ext(ext: str) -> bool {
     }
 }
 
+/// True when a name's extension is GIF: the one picture kind the window animates.
+pub fn is_gif_name(name: str) -> bool {
+    let dot: u64 = std.text.rfind(name, ".") ?? return false
+    if dot + 1 >= name.len {
+        return false
+    }
+    let ext: str = std.text.ascii_lower_str(name[dot + 1..].clone())
+    ext == "gif"
+}
+
 /// True when a name's extension is one the text preview reads. The extension is matched
 /// lowercased, so `Notes.MD` and `page.HTML` count.
 pub fn is_text_name(name: str) -> bool {

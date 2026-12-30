@@ -7,7 +7,7 @@ case "${1:-}" in -h|--help) echo "usage: scripts/vendor   (makes pkg/ if it is m
 cd "$(dirname "$0")/.."
 want=v0.0.26
 # Recopy pristine sources when an already applied patch changes.
-patches=$(sha256sum patches/ui/*.patch)
+patches=$(sha256sum patches/ui/*.patch patches/image/*.patch)
 # bvid's native player, pinned. BVID_REPO lets a checkout elsewhere be used; the commit is fixed.
 # `711b45f` is the first copy with `Screen.resize`/`hide`/`show` and `Event.Restart`.
 bvid=711b45f10cbf33be3ffde7254d955a0878563427
@@ -15,7 +15,7 @@ bvid_repo=${BVID_REPO:-/home/kevin/coding/blood/bvid}
 
 apply_patches() {
   shopt -s nullglob
-  for p in patches/ui/*.patch; do
+  for p in patches/ui/*.patch patches/image/*.patch; do
     if git apply --check --reverse "$p" >/dev/null 2>&1; then continue; fi
     git apply "$p" || { echo "error: $p did not apply" >&2; exit 1; }
   done

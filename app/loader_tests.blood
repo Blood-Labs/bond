@@ -727,3 +727,94 @@ test "builds_a_text_preview" {
         assert ready.w == 512u32 && ready.h == 512u32
     }
 }
+
+/// A short animated `testsrc2` GIF of `w` by `h`, generated into a `TempDir`.
+priv fn loader_make_gif(dir: str, w: u32, h: u32, name: str) -> Option<str> needs { std.sys.Process } {
+    let path: str = std.path.join(dir, name)
+    let cmd: std.sys.Command = std.sys.command("ffmpeg")
+    std.sys.arg(mut cmd, "-y")
+    std.sys.arg(mut cmd, "-v")
+    std.sys.arg(mut cmd, "error")
+    std.sys.arg(mut cmd, "-f")
+    std.sys.arg(mut cmd, "lavfi")
+    std.sys.arg(mut cmd, "-i")
+    std.sys.arg(mut cmd, "testsrc2=size=${w}x${h}:rate=10")
+    std.sys.arg(mut cmd, "-t")
+    std.sys.arg(mut cmd, "0.4")
+    std.sys.arg(mut cmd, path)
+    let _made: std.sys.Output = try { std.sys.Process.run(cmd)? } catch {
+        std.sys.IoError { .. } => return .None,
+        std.sys.Nonzero { .. } => return .None,
+    }
+    .Some(path)
+}
+
+test "animation_of_a_gif_keeps_every_frame_at_the_edge" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("anim")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        assert loader_have_ffmpeg()
+        let src: str = loader_make_gif(root, 64u32, 48u32, "anim.gif") ?? ""
+        assert src.len > 0u64
+        let ready: bondcore.AnimReady = animation_of(AnimJob { key: "k".clone(), src: src.clone(), edge: 32u32 })
+        assert ready.key == "k"
+        assert ready.edge == 32u32
+        assert ready.w == 32u32
+        assert ready.h == 24u32
+        assert ready.frames.len() >= 2u64
+        assert ready.delays.len() == ready.frames.len()
+        for i in 0..ready.frames.len() {
+            assert ready.frames[i].len() == 32u64 * 24u64 * 4u64
+            assert ready.delays[i] >= bondcore.ANIM_MIN_DELAY_MS
+        }
+    }
+}
+
+test "anim_queued_then_pumped_delivers_a_sequence" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, bondnative.BondSys, std.sys.Clock.Fixed, std.tasks.PoolTasks } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("anim-pump")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        assert loader_have_ffmpeg()
+        let src: str = loader_make_gif(root, 64u32, 48u32, "pump.gif") ?? ""
+        assert src.len > 0u64
+        let main: Loader = Loader.new(Store.new(root.clone(), .None))
+        let got: Vec<bondcore.AnimReady> = Vec.new()
+        scope {
+            let work: Loader = Loader.share(main)
+            let w1: std.tasks.Task<(), std.tasks.NoError> = fork { Loader.work(Loader.share(main)) }
+            work.anim("key".clone(), src.clone(), 64u32)
+            // The same ask again is dropped: one animation, one decode.
+            work.anim("key".clone(), src.clone(), 64u32)
+            let waited: u64 = 0u64
+            while got.len() == 0u64 && waited < 5000u64 {
+                got = work.anims()
+                if got.len() == 0u64 {
+                    let _ = try { std.tasks.sleep(std.time.millis(5))? } catch {
+                        std.tasks.Cancelled { .. } => {},
+                    }
+                    waited = waited + 5u64
+                }
+            }
+            work.close()
+            let _ = std.tasks.Task.join_ok(move w1)
+            main.close()
+        }
+        assert got.len() == 1u64
+        assert got[0u64].key == "key"
+        assert got[0u64].edge == 64u32
+        assert got[0u64].frames.len() >= 2u64
+    }
+}
+
+test "animation_of_a_missing_file_has_no_frames" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let ready: bondcore.AnimReady = animation_of(AnimJob { key: "gone".clone(), src: "no-such-file.gif".clone(), edge: 64u32 })
+        assert ready.key == "gone"
+        assert ready.w == 0u32
+        assert ready.h == 0u32
+        assert ready.frames.len() == 0u64
+        assert ready.delays.len() == 0u64
+    }
+}

@@ -794,18 +794,29 @@ priv fn draw_folder_mosaic(p: Pool, e: bondcore.Entry, cell: f32, px: f32, st: G
 /// One tile: the pool's picture fitted inside the cell, a play badge on a video, the entry's
 /// label when there is no copy, its name under it when the cell is big enough, the soft ring and
 /// checkbox when it is marked, and the selection ring last, so the picture cannot cover it.
-priv fn draw_tile(s: bondcore.State, p: Pool, index: u64, st: GridStyles, mut v: ui.View<bondcore.Action>) {
+priv fn draw_tile(s: bondcore.State, p: Pool, a: Anims, index: u64, st: GridStyles, mut v: ui.View<bondcore.Action>) {
     let e: bondcore.Entry = s.entries[index]
     let cell: f32 = s.cell
     let height: f32 = tile_h(cell)
     let px: f32 = cell * s.scale
     // The pool keys its copies by their copy key, the MD5 of the file's URI.
     let copy: str = bondcore.copy_key(e.path)
-    let art: (f32, f32) = match p.size(copy, px) {
+    // A GIF draws the animated texture once it has one, and the pool's first-frame copy until then:
+    // the size comes from the sequence as soon as it is decoded, so the tile never changes shape.
+    let animated: bool = e.kind is bondcore.Kind.Image && bondcore.is_gif_name(e.name.clone())
+    let anim_size: Option<(u32, u32)> = if animated { Anims.size(a, copy.clone()) } else { Option<(u32, u32)>.None }
+    let art: (f32, f32) = match anim_size {
         .Some((w, h)) => fit_in_cell(w.to_f32(), h.to_f32(), cell),
-        .None => (cell, cell),
+        .None => match p.size(copy.clone(), px) {
+            .Some((w, h)) => fit_in_cell(w.to_f32(), h.to_f32(), cell),
+            .None => (cell, cell),
+        },
     }
-    let image: Option<ui.ImageId> = p.image(copy, px)
+    let anim: Option<ui.ImageId> = if animated { Anims.image(a, copy.clone()) } else { Option<ui.ImageId>.None }
+    let image: Option<ui.ImageId> = match anim {
+        .Some(id) => Option<ui.ImageId>.Some { value: id },
+        .None => p.image(copy.clone(), px),
+    }
     // A folder tile shows its own photos, once at least one of their copies is on the GPU.
     let samples: Vec<bondcore.MosaicSample> = if e.kind is bondcore.Kind.Folder {
         match s.mosaics.lookup(e.path.clone()) {
@@ -971,7 +982,7 @@ priv fn drag_box(s: bondcore.State, st: GridStyles, mut v: ui.View<bondcore.Acti
 
 /// The grid: the top bar, then the rows on screen, each a run of tiles with the layout's gap
 /// between them, under the drag box while one is open.
-pub fn grid_view(s: bondcore.State, p: Pool, mut v: ui.View<bondcore.Action>) {
+pub fn grid_view(s: bondcore.State, p: Pool, a: Anims, mut v: ui.View<bondcore.Action>) {
     let st: GridStyles = grid_styles(mut v)
     let len: u64 = s.entries.len()
     let first: u64 = std.num.min(s.visible.0, len)
@@ -1028,7 +1039,7 @@ pub fn grid_view(s: bondcore.State, p: Pool, mut v: ui.View<bondcore.Action>) {
                             justify: .Start,
                         }, |mut v| {
                             for i in row_start..row_end {
-                                draw_tile(s, p, i, st, mut v)
+                                draw_tile(s, p, a, i, st, mut v)
                             }
                         })
                         row_start = row_end

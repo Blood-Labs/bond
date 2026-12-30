@@ -448,10 +448,10 @@ priv fn draw_error(msg: str, mut v: ui.View<bondcore.Action>) {
 
 /// The window: the grid or the viewer, the sidebar and the status bar, the picker's own bar, the
 /// dialogs and, last, the error line. The dialogs, the menus and the pick bar are their cards'.
-pub fn app_view(s: bondcore.State, p: Pool, mut v: ui.View<bondcore.Action>) needs { std.sys.Clock } {
+pub fn app_view(s: bondcore.State, p: Pool, a: Anims, mut v: ui.View<bondcore.Action>) needs { std.sys.Clock } {
     v.stack("app-root", ui.Box.fill(), |mut v| {
         if s.screen is bondcore.Screen.Viewer {
-            viewer_view(s, p, mut v)
+            viewer_view(s, p, a, mut v)
         } else {
             v.row("grid-screen", ui.Box {
                 w: .Fill,
@@ -472,7 +472,7 @@ pub fn app_view(s: bondcore.State, p: Pool, mut v: ui.View<bondcore.Action>) nee
                 }, |mut v| {
                     grid_bar(s, mut v)
                     match s.layout {
-                        .Grid => grid_view(s, p, mut v),
+                        .Grid => grid_view(s, p, a, mut v),
                         .List => list_view(s, p, mut v),
                     }
                     if s.pick.is_none() {
@@ -787,6 +787,45 @@ fn frame_work(mut s: bondcore.State, mut pool: Pool, store: Store, mut copies: C
     FrameOut { builds: built, uploaded }
 }
 
+// ---- the GIF animations on screen ---------------------------------------------
+
+/// The long edge one GIF's frames are decoded at for the screen showing it: the grid's small
+/// edge for tiles, and the viewer's window edge, capped, for the picture that fills it.
+pub fn anim_edge(s: bondcore.State) -> u32 {
+    match s.screen {
+        .Viewer => std.num.max(1u32, std.num.min(viewer_px(s).to_u32(), bondcore.ANIM_VIEW_EDGE)),
+        .Grid => bondcore.ANIM_GRID_EDGE,
+    }
+}
+
+/// The GIFs on screen this frame, as (copy key, path): the visible GIF tiles in the grid, or the
+/// selected GIF on the viewer screen. An entry that is not a GIF is not animated.
+pub fn anim_targets(s: bondcore.State) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = Vec.new()
+    match s.screen {
+        .Viewer => match s.entries.get_cloned(s.selected) {
+            .Some(e) => if e.kind is bondcore.Kind.Image && bondcore.is_gif_name(e.name.clone()) {
+                out.push((bondcore.copy_key(e.path.clone()), e.path))
+            },
+            .None => (),
+        },
+        .Grid => if s.layout is bondcore.Layout.Grid {
+            let at: u64 = s.visible.0
+            let last: u64 = std.num.min(s.visible.1, s.entries.len())
+            while at < last {
+                match s.entries.get_cloned(at) {
+                    .Some(e) => if e.kind is bondcore.Kind.Image && bondcore.is_gif_name(e.name.clone()) {
+                        out.push((bondcore.copy_key(e.path.clone()), e.path))
+                    },
+                    .None => (),
+                }
+                at = at + 1u64
+            }
+        },
+    }
+    out
+}
+
 // ---- the folder mosaics on screen ---------------------------------------------
 
 /// Asks the loader to list at most `APP_FOLDER_ASKS` folder tiles this frame. A tile is asked
@@ -862,6 +901,7 @@ fn window_loop(mut state: bondcore.State, mut work: Loader, store: Store, mut sh
     let text: ui.OutlineText = ui.OutlineText {}
     let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(APP_EVENTS, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
     let pool: Pool = Pool.new()
+    let anims: Anims = Anims.new()
     let copies: Copies = Copies { seen: Map.new() }
     let asked: Map<str, bool> = Map.new()
     let keys: Vec<str> = Vec.new()
@@ -916,6 +956,26 @@ fn window_loop(mut state: bondcore.State, mut work: Loader, store: Store, mut sh
                 stamp = .Some(fresh)
             },
         }
+        // The GIFs on screen: ask for the ones not decoded yet, take what arrived, and put the
+        // next due frame on the GPU. A frame that changed means the window draws again.
+        let edge: u32 = anim_edge(state)
+        let targets: Vec<(str, str)> = anim_targets(state)
+        let anim_keys: Vec<str> = Vec.with_capacity(targets.len())
+        for pair in targets {
+            let (key, path) = pair
+            anim_keys.push(key.clone())
+            if anims.request(key.clone(), edge) {
+                work.anim(key, path, edge)
+            }
+        }
+        let anims_done: Vec<bondcore.AnimReady> = work.anims()
+        for ready in move anims_done {
+            anims.offer(move ready)
+            changed = true
+        }
+        if anims.advance(mut sh, anim_keys.view_of(), now_ms) {
+            changed = true
+        }
         let out: FrameOut = frame_work(mut state, mut pool, store, mut copies, mut work, mut sh, keys.view_of(), now_ms)
         if out.builds || out.uploaded > 0u64 {
             changed = true
@@ -925,21 +985,21 @@ fn window_loop(mut state: bondcore.State, mut work: Loader, store: Store, mut sh
             changed = false
             sc.invalidate()
         }
-        sc.input_with(mut state, ui.Input.Tick { now_ns: now_ns }, |s, mut v| app_view(s, pool, mut v), |mut s, move a, move cmds| {
+        sc.input_with(mut state, ui.Input.Tick { now_ns: now_ns }, |s, mut v| app_view(s, pool, anims, mut v), |mut s, move a, move cmds| {
             let effs: Vec<bondcore.Effect> = bondcore.apply(mut s, a, std.sys.Clock.now() / 1_000_000u64)
             for ef in move effs {
                 effects.push(ef)
             }
             cmds
         })
-        let kind: ui.engine.FrameKind = sc.step_with(state, mut sh, text, |s, mut v| app_view(s, pool, mut v))
+        let kind: ui.engine.FrameKind = sc.step_with(state, mut sh, text, |s, mut v| app_view(s, pool, anims, mut v))
         if !(kind is ui.engine.FrameKind.Idle) {
             let _ = sh.present(mut sc, kind, sc.wants_frame())
         }
         // The host's raw events: clicks reach the scene, keys are decoded here for `bondcore`.
         let open: bool = {
             let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0u64, APP_EVENTS)
-            let live: bool = sh.poll_inputs_with(APP_POLL_MS, mut into, mut sc, mut state, text, |s, mut v| app_view(s, pool, mut v), |mut s, move a, move cmds| {
+            let live: bool = sh.poll_inputs_with(APP_POLL_MS, mut into, mut sc, mut state, text, |s, mut v| app_view(s, pool, anims, mut v), |mut s, move a, move cmds| {
                 let effs: Vec<bondcore.Effect> = bondcore.apply(mut s, a, std.sys.Clock.now() / 1_000_000u64)
                 for ef in move effs {
                     effects.push(ef)
@@ -1089,6 +1149,7 @@ fn window_loop(mut state: bondcore.State, mut work: Loader, store: Store, mut sh
             std.time.sleep(std.time.millis(APP_IDLE_MS.to_i64()))
         }
     }
+    anims.close(mut sh)
     match smoke {
         .Some(_) => {
             let line: str = smoke_line(state.dir, state.entries.len(), uploaded)
