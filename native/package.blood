@@ -3,7 +3,7 @@
 Package {
     name: "bondnative"
     version: "0.1.0"
-    deps: [Dep { name: "bondcore" }]
+    deps: [Dep { name: "bondcore" }, Dep { name: "image" }]
     ffi: Ffi {
         symbols: ["bond_*"]
         linux: Link {

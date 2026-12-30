@@ -1,0 +1,96 @@
+/// The pure timing and sizing of an animated GIF, shared by the loader that decodes one and the
+/// window that shows it. Nothing here reads a file or touches a window, so a test can prove a
+/// frame schedule without a display.
+namespace bondcore
+
+/// The long edge a grid tile's animation is decoded to. A tile is at most about a cell wide, and
+/// one texture per animated GIF keeps the card's memory small.
+pub const ANIM_GRID_EDGE: u32 = 256u32
+/// The long edge a viewer animation is decoded to, above the sharpest copy for most windows.
+pub const ANIM_VIEW_EDGE: u32 = 2048u32
+/// A delay below this is treated as `ANIM_DEFAULT_DELAY_MS`, as browsers do: real GIFs carry 10 ms
+/// and 0 ms delays that would otherwise flicker faster than the screen.
+pub const ANIM_MIN_DELAY_MS: u32 = 20u32
+pub const ANIM_DEFAULT_DELAY_MS: u32 = 100u32
+/// One GIF's sequence caps, so one 4K animation never fills memory: at most this many frames and
+/// this many bytes of decoded RGBA.
+pub const ANIM_MAX_FRAMES: u64 = 512u64
+pub const ANIM_MAX_BYTES: u64 = 256u64 * 1024u64 * 1024u64
+
+/// One GIF's decoded animation, from a loader worker to the window. `frames[i]` holds `w` by `h`
+/// RGBA for frame `i`, and `delays[i]` is how long it shows. `edge` is the long edge it was decoded
+/// at, so the window can rebuild one at its own edge when it needs a bigger copy.
+pub struct AnimReady {
+    pub key: str
+    pub edge: u32
+    pub w: u32
+    pub h: u32
+    pub delays: Vec<u32>
+    pub frames: Vec<Vec<u8>>
+}
+
+/// The delay a GIF declares, raised to the floor a screen can show.
+pub fn delay_ms(raw: u32) -> u32 {
+    if raw < ANIM_MIN_DELAY_MS { ANIM_DEFAULT_DELAY_MS } else { raw }
+}
+
+/// How many milliseconds one loop of these frames takes.
+pub fn total_ms(delays: [u32]) -> u64 {
+    let total: u64 = 0u64
+    for d in delays {
+        total = total + d.to_u64()
+    }
+    total
+}
+
+/// The frame showing at `now_ms`: the last frame whose start is at or before the moment inside the
+/// loop, wrapping at the total, and frame 0 for an empty sequence.
+pub fn frame_at(delays: [u32], start_ms: u64, now_ms: u64) -> u64 {
+    let total: u64 = total_ms(delays)
+    if total == 0u64 {
+        return 0u64
+    }
+    let age: u64 = if now_ms > start_ms { now_ms - start_ms } else { 0u64 }
+    let at: u64 = age % total
+    let ends: u64 = 0u64
+    for i in 0..delays.len() {
+        ends = ends + delays[i].to_u64()
+        if at < ends {
+            return i
+        }
+    }
+    delays.len() - 1u64
+}
+
+/// The next moment at which `frame_at` can change: the next frame's start, or the loop's wrap. A
+/// window that sleeps until then never wakes for a frame that is not due. `start_ms` for an empty
+/// sequence, so a caller never schedules a wake for nothing.
+pub fn next_at(delays: [u32], start_ms: u64, now_ms: u64) -> u64 {
+    let total: u64 = total_ms(delays)
+    if total == 0u64 {
+        return start_ms
+    }
+    let age: u64 = if now_ms > start_ms { now_ms - start_ms } else { 0u64 }
+    let at: u64 = age % total
+    let ends: u64 = 0u64
+    for d in delays {
+        ends = ends + d.to_u64()
+        if ends > at {
+            return start_ms + (age - at) + ends
+        }
+    }
+    start_ms + (age - at) + total
+}
+
+/// The long edge an animation should decode at: its own when the canvas is smaller, else the
+/// caller's preferred edge. At least one pixel, so an image with no side never means no texture.
+pub fn edge_for(preferred: u32, canvas_w: u32, canvas_h: u32) -> u32 {
+    let span: u32 = std.num.max(canvas_w, canvas_h)
+    if span == 0u32 {
+        return 1u32
+    }
+    if span <= preferred || preferred == 0u32 {
+        return span
+    }
+    preferred
+}

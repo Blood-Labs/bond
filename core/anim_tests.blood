@@ -1,0 +1,63 @@
+namespace bondcore
+
+/// A 3-frame loop's delays: 40 ms, then 60, then 100, so the boundaries and the wrap are easy to
+/// read in a test.
+priv fn ad() -> Vec<u32> {
+    let d: Vec<u32> = Vec.new()
+    d.push(40u32)
+    d.push(60u32)
+    d.push(100u32)
+    d
+}
+
+test "a_delay_below_the_floor_becomes_the_default" {
+    assert delay_ms(0u32) == ANIM_DEFAULT_DELAY_MS
+    assert delay_ms(10u32) == ANIM_DEFAULT_DELAY_MS
+    assert delay_ms(19u32) == ANIM_DEFAULT_DELAY_MS
+}
+
+test "a_delay_at_or_above_the_floor_is_kept" {
+    assert delay_ms(20u32) == 20u32
+    assert delay_ms(1000u32) == 1000u32
+}
+
+test "frame_at_shows_the_first_frame_at_the_start" {
+    assert frame_at(ad().view_of(), 1000u64, 1000u64) == 0u64
+    assert frame_at(ad().view_of(), 1000u64, 1039u64) == 0u64
+}
+
+test "frame_at_advances_on_each_boundary" {
+    assert frame_at(ad().view_of(), 1000u64, 1040u64) == 1u64
+    assert frame_at(ad().view_of(), 1000u64, 1099u64) == 1u64
+    assert frame_at(ad().view_of(), 1000u64, 1100u64) == 2u64
+}
+
+test "frame_at_wraps_at_the_loop_total" {
+    // The loop is 200 ms; 1200 ms is one whole loop after the start.
+    assert frame_at(ad().view_of(), 1000u64, 1199u64) == 2u64
+    assert frame_at(ad().view_of(), 1000u64, 1200u64) == 0u64
+    assert frame_at(ad().view_of(), 1000u64, 1240u64) == 1u64
+}
+
+test "an_empty_sequence_keeps_frame_zero" {
+    let d: Vec<u32> = Vec.new()
+    assert frame_at(d.view_of(), 5u64, 900u64) == 0u64
+}
+
+test "next_at_names_the_next_frame_start_then_the_wrap" {
+    assert next_at(ad().view_of(), 1000u64, 1000u64) == 1040u64
+    assert next_at(ad().view_of(), 1000u64, 1040u64) == 1100u64
+    assert next_at(ad().view_of(), 1000u64, 1199u64) == 1200u64
+    assert next_at(ad().view_of(), 1000u64, 1200u64) == 1240u64
+}
+
+test "edge_for_keeps_a_canvas_that_fits" {
+    assert edge_for(256u32, 96u32, 64u32) == 96u32
+    assert edge_for(256u32, 256u32, 200u32) == 256u32
+}
+
+test "edge_for_caps_a_canvas_that_is_larger" {
+    assert edge_for(256u32, 1920u32, 1080u32) == 256u32
+    assert edge_for(256u32, 0u32, 0u32) == 1u32
+    assert edge_for(0u32, 800u32, 600u32) == 800u32
+}
