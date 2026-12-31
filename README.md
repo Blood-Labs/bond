@@ -159,5 +159,7 @@ are still join work, tracked in [plans/bond.md](plans/bond.md). The decode gap t
 is recorded in
 [the postmortem](docs/postmortem/2026-12-25-join-build-shim-stub.md).
 
+## License
+
 MIT. See [LICENSE](LICENSE). bc7enc16 is vendored under
 [native/third_party/bc7enc16](native/third_party/bc7enc16/LICENSE).
